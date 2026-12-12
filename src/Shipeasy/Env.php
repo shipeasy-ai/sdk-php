@@ -47,6 +47,18 @@ final class Env
     }
 
     /**
+     * True when a native env var (`SHIPEASY_ENV`, then `APP_ENV`, then `ENV`)
+     * says this is a test run: exactly "test" (what sdk-ruby / sdk-ts check) or
+     * "testing" (Laravel's phpunit.xml convention). Drives the default of the
+     * i18n `renderKeysOnly` option, so `t()` returns stable keys under test.
+     */
+    public static function isTestEnv(): bool
+    {
+        $native = self::readNativeEnv();
+        return $native === 'test' || $native === 'testing';
+    }
+
+    /**
      * Read the native runtime environment string, lowercased, or null when none
      * of the recognised vars is set. Checks `SHIPEASY_ENV`, then `APP_ENV`, then
      * `ENV`, looking in getenv(), $_ENV and $_SERVER (so it works regardless of

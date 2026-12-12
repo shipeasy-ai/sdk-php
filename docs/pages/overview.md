@@ -57,6 +57,7 @@ all backed by the same configured SDK, so you never construct anything heavy:
 - `Shipeasy\withRequestOverrides()` — scope the signed DevTools `se_ov` cookie around a request so server reads honour it (automatic under PHP-FPM; see [Advanced](advanced.md)).
 - `Shipeasy\see()` / `seeViolation()` / `controlFlowException()` — error reporting.
 - `Shipeasy\bootstrapScriptTag()` / `i18nScriptTag()` / `devtoolsScriptTag()` — SSR script tags (every argument optional; defaults from `configure()`).
+- `Shipeasy\t()` / `i18nLocale()` / `i18nFormat()` / `i18nHeadTags()` / `i18nInlineData()` — server-side i18n (translate, locale, formatters, head tags).
 - `Shipeasy\onChange()` — change listener (long-running runtimes only).
 
 ## Pages
@@ -67,7 +68,7 @@ all backed by the same configured SDK, so you never construct anything heavy:
 - [Configs](configs.md) — `getConfig`.
 - [Kill switches](killswitches.md) — `getKillswitch`.
 - [Experiments](experiments.md) — `universe()->assign()` + `track`.
-- [i18n](i18n.md) — SSR bootstrap + loader tag (browser does the rendering).
+- [i18n](i18n.md) — server-side `t()`, locale formatters, inlined strings + loader tag.
 - [Error reporting](error-reporting.md) — `see()` / `controlFlowException()`.
 - [Testing](testing.md) — `configureForTesting()` / `configureForOffline()` + overrides.
 - [OpenFeature](openfeature.md) — `ShipeasyProvider`.

@@ -9,7 +9,7 @@
         "source": "https://github.com/shipeasy-ai/sdk-php",
         "issues": "https://github.com/shipeasy-ai/sdk-php/issues"
     },
-    "version": "0.28.0",
+    "version": "0.29.0",
     "require": {
         "php": ">=8.1",
         "ext-json": "*",
@@ -22,7 +22,8 @@
     },
     "suggest": {
         "open-feature/sdk": "Use Shipeasy as an OpenFeature provider via Shipeasy\\OpenFeature\\ShipeasyProvider (install open-feature/sdk ^2.0).",
-        "guzzlehttp/guzzle": "Use the optional Admin API client (Shipeasy\\Admin\\AdminClient) \u2014 install guzzlehttp/guzzle ^7.3."
+        "guzzlehttp/guzzle": "Use the optional Admin API client (Shipeasy\\Admin\\AdminClient) \u2014 install guzzlehttp/guzzle ^7.3.",
+        "ext-intl": "Locale-aware Shipeasy\\i18nFormat() dates, numbers, currency, lists and relative time (without it they render locale-neutral)."
     },
     "extra": {
         "laravel": {

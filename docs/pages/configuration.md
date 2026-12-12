@@ -52,6 +52,12 @@ configure(
 | `stickyStore` | `null` | A `Shipeasy\StickyBucketStore` for durable experiment bucketing. See [Advanced](advanced.md). |
 | `logLevel` | `'warn'` | The SDK's own diagnostic verbosity: `'silent'`, `'error'`, `'warn'`, `'info'`, `'debug'`. See below. |
 | `disableInternalErrorReporting` | `false` | Opt out of internal SDK-error self-reporting. See below. |
+| `clientKey` | `null` | The **public** client key the SSR tags carry and the i18n strings fetch sends. See [i18n](i18n.md). |
+| `profile` | `'en:prod'` | Default i18n profile for `t()`, the formatters and the tags. |
+| `projectId` | `null` | Project id for the devtools tag. |
+| `cdnBaseUrl` | `https://cdn.shipeasy.ai` | Origin of the loader scripts and the i18n strings. |
+| `i18nCacheTtl` | `60` | Seconds a fetched i18n strings blob is reused in-process. |
+| `renderKeysOnly` | env-derived | `t()` returns the key verbatim. `null` ⇒ on when `SHIPEASY_ENV` / `APP_ENV` / `ENV` is `test` or `testing`. |
 
 ## Environment-derived egress defaults
 
@@ -161,7 +167,8 @@ The SDK does not read env vars for its **keys** — pass
 
 - `SHIPEASY_SERVER_KEY` — the server key for `configure()`.
 - The **public client key** (a separate value) is only used for the i18n loader
-  `<script>` tag, never for server evaluation. See [i18n](i18n.md).
+  `<script>` tag and the server-side i18n strings fetch, never for server
+  evaluation. See [i18n](i18n.md).
 
 The SDK **does** read the environment to decide the egress default (see
 [Environment-derived egress defaults](#environment-derived-egress-defaults)):

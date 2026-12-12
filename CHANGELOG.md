@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.29.0 — 2026-12-12
+
+### Server-side i18n: `t()`, locale formatters, inlined strings + head tags
+
+The PHP SDK now has the same i18n surface as sdk-ruby 4.9.1 / sdk-ts 9.7.0
+(shipeasy ops #743 / #744 / #740 parity). All package-level functions over the
+configured SDK; no separate i18n setup.
+
+- `Shipeasy\t($key, $variables = [], $profile = null)` — server-side translate.
+  Missing strings or key render the key (never throws); `{{var}}` interpolation;
+  a numeric `count` picks `key.<category>` → `key.other` → `key` by CLDR cardinal
+  rules; ICU `{count, plural, =0 {…} one {# …} other {# …}}` blocks are expanded
+  (exact `=N` wins, `#` is the count, nesting ok). The plural table is a port of
+  sdk-ruby's, so results are identical with or without ext-intl.
+- `Shipeasy\i18nLabels($profile = null)` — the profile's strings blob from
+  `{cdnBaseUrl}/sdk/i18n/strings`, cached in-process per (key, profile) for the
+  new `i18nCacheTtl` option (default 60s). A failure logs at warn, keeps serving
+  the last good copy and is retried after a few seconds.
+- `Shipeasy\i18nLocale($profile = null)` — the blob's `locale`, else the profile's
+  language (`ru` for `ru:prod`), else `en`.
+- `Shipeasy\i18nFormat($profile = null)` — `Shipeasy\I18n\Formatter` bound to that
+  locale: `date`, `time`, `number`, `currency`, `list`, `relative`, with sdk-ts's
+  `i18n.format` defaults and Intl-style option names. Uses ext-intl when loaded
+  (now a composer `suggest`, not a requirement) and renders locale-neutral
+  without it. Never throws: bad dates render `Invalid Date`.
+- `Shipeasy\i18nInlineData($profile = null)` — `<script id="i18n-data"
+  type="application/json">` with `<`, `>`, `&`, U+2028/2029 escaped.
+- `Shipeasy\i18nHeadTags($profile = null, $opts = [])` — inline data + loader tag
+  carrying the SAME profile (the sdk-ruby #740 bug: a loader left on the
+  configured profile replaced the inlined per-user language).
+- `i18nScriptTag()` accepts `$opts['hideUntilReady']`.
+- New `renderKeysOnly` configure option: `t()` returns the key verbatim. Defaults
+  on when `SHIPEASY_ENV` / `APP_ENV` / `ENV` is `test` or `testing`
+  (`Shipeasy\Env::isTestEnv()`).
+- Laravel: `@shipeasyI18nHead($profile?)`, `@shipeasyT('key', [...])` (escaped),
+  `@shipeasyI18n($profile?)`; config `i18n_cache_ttl`, `render_keys_only`.
+
 ## 0.28.0 — 2026-11-21
 
 ### Overrides reach APIs on sibling subdomains: `X-Shipeasy-Overrides` header fallback

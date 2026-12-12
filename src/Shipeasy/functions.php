@@ -53,6 +53,10 @@ const VERSION = Engine::VERSION;
  *        `devOverrides` (default false) opts in to the unsigned dev-only
  *        `se_ov_dev` URL-override cookie — honoured only in a non-production
  *        process (SHIPEASY_ENV, then APP_ENV); ignored with one warning in prod.
+ *        `i18nCacheTtl` (seconds, default 60) bounds how long a fetched i18n
+ *        strings blob is reused by {@see t()} and friends; `renderKeysOnly`
+ *        (default: on when SHIPEASY_ENV/APP_ENV/ENV is "test" or "testing")
+ *        makes {@see t()} return the key verbatim.
  */
 function configure(string $apiKey, ?callable $attributes = null, array $opts = []): Engine
 {
@@ -197,13 +201,104 @@ function bootstrapScriptTag(array $user = [], array $opts = []): string
  *
  * Every argument is optional — $clientKey, $profile and $opts['baseUrl'] fall
  * back to the `clientKey` / `profile` / `cdnBaseUrl` passed to configure(), so
- * the normal call is `i18nScriptTag()`.
+ * the normal call is `i18nScriptTag()`. $opts['hideUntilReady'] adds
+ * `data-hide-until-ready="true"`. To also inline the strings, use
+ * {@see i18nHeadTags()}.
  *
  * @param array<string, mixed> $opts
  */
 function i18nScriptTag(?string $clientKey = null, ?string $profile = null, array $opts = []): string
 {
     return _requireGlobal('i18nScriptTag')->i18nScriptTag($clientKey, $profile, $opts);
+}
+
+/**
+ * Server-side translate, via the configured global engine — call
+ * {@see configure()} first. Never throws: anything missing renders the key.
+ *
+ * ```php
+ * echo Shipeasy\t('checkout.cta');
+ * echo Shipeasy\t('cart.items', ['count' => 3]);          // cart.items.one / .few / .many / .other
+ * echo Shipeasy\t('greeting', ['name' => $name], 'ru:prod'); // per-call profile
+ * ```
+ *
+ * - `{{var}}` placeholders are replaced from $variables.
+ * - A numeric `count` picks the plural key `key.<category>` (CLDR cardinal rules
+ *   for the profile's locale: zero/one/two/few/many/other), then `key.other`,
+ *   then `key`.
+ * - ICU blocks in a value — `{count, plural, =0 {none} one {# item} other {# items}}`
+ *   — are expanded (`=N` beats the category; `#` is the number).
+ * - With `renderKeysOnly` (default on in a test env) the key comes back verbatim.
+ * - Translations are fetched once per (key, profile) and cached in-process for
+ *   `i18nCacheTtl` seconds; offline / test engines never fetch, so they render keys.
+ *
+ * @param array<string, mixed> $variables
+ * @param string|null $profile Defaults to the `profile` passed to configure().
+ */
+function t(string $key, array $variables = [], ?string $profile = null): string
+{
+    return _requireGlobal('t')->t($key, $variables, $profile);
+}
+
+/**
+ * The profile's published strings — `['locale' => 'ru', 'strings' => [...]]` —
+ * or null when unavailable (offline, no key, fetch failure). Never throws.
+ *
+ * @return array{locale?: string, strings: array<string, string>}|null
+ */
+function i18nLabels(?string $profile = null): ?array
+{
+    return _requireGlobal('i18nLabels')->i18nLabels($profile);
+}
+
+/**
+ * BCP 47 locale for a profile (default: the configured one): the strings blob's
+ * `locale`, else the profile's language (`ru` for `ru:prod`), else `en`.
+ */
+function i18nLocale(?string $profile = null): string
+{
+    return _requireGlobal('i18nLocale')->i18nLocale($profile);
+}
+
+/**
+ * Formatters bound to {@see i18nLocale()} — `date`, `time`, `number`,
+ * `currency`, `list`, `relative`. Uses ext-intl when loaded, a locale-neutral
+ * rendering otherwise; never throws.
+ *
+ * ```php
+ * $f = Shipeasy\i18nFormat();               // or i18nFormat('ru:prod')
+ * $f->date($order->created_at);             // 11.12.2026
+ * $f->currency(10, 'EUR');                  // 10,00 €
+ * $f->list(['email', 'SMS']);               // email и SMS
+ * $f->relative($comment->created_at);       // 3 дня назад
+ * ```
+ */
+function i18nFormat(?string $profile = null): I18n\Formatter
+{
+    return _requireGlobal('i18nFormat')->i18nFormat($profile);
+}
+
+/**
+ * The profile's strings inlined as `<script id="i18n-data" type="application/json">`
+ * (escaped so no value can close the element), or '' when unavailable.
+ */
+function i18nInlineData(?string $profile = null): string
+{
+    return _requireGlobal('i18nInlineData')->i18nInlineData($profile);
+}
+
+/**
+ * {@see i18nInlineData()} + {@see i18nScriptTag()} for the same profile — the
+ * one call for a document `<head>`. Pass the request's profile (e.g. the
+ * signed-in user's language) and both halves carry it.
+ *
+ * $opts: ['clientKey' => string, 'baseUrl' => string, 'hideUntilReady' => bool].
+ *
+ * @param array<string, mixed> $opts
+ */
+function i18nHeadTags(?string $profile = null, array $opts = []): string
+{
+    return _requireGlobal('i18nHeadTags')->i18nHeadTags($profile, $opts);
 }
 
 /**

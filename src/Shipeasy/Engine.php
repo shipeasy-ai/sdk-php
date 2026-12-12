@@ -25,7 +25,7 @@ class Engine
      * This is the single runtime source of truth — keep it in sync with the
      * `version` field in composer.json (composer exposes no runtime constant).
      */
-    public const VERSION = '0.28.0';
+    public const VERSION = '0.29.0';
 
     private string $apiKey;
     private string $baseUrl;
@@ -89,6 +89,28 @@ class Engine
 
     /** @var array<string, bool> missing-setting warnings already logged */
     private array $warnedTagSettings = [];
+
+    /**
+     * Seconds a fetched i18n strings blob is reused before t() / i18nLocale() /
+     * i18nInlineData() fetch it again (configure() option `i18nCacheTtl`).
+     * Under PHP-FPM the cache dies with the request anyway, so this only bounds
+     * staleness in long-running runtimes (Swoole / RoadRunner / Octane).
+     */
+    private int $i18nCacheTtl = 60;
+
+    /**
+     * configure() option `renderKeysOnly`: t() returns the KEY verbatim so tests
+     * and snapshots assert stable data. null ⇒ on when the process env is a test
+     * env ({@see Env::isTestEnv()}), as in sdk-ruby / sdk-ts.
+     */
+    private ?bool $renderKeysOnly = null;
+
+    /**
+     * In-process i18n strings cache, keyed `sdkKey|profile`.
+     *
+     * @var array<string, array{blob: array<string, mixed>|null, expires: float}>
+     */
+    private array $i18nCache = [];
 
     /**
      * Per-process exposure dedup set (bounded; cleared at ~5000 entries). Keyed
@@ -997,7 +1019,9 @@ class Engine
      *
      * Every argument is OPTIONAL and falls back to what configure() set:
      * $clientKey to the configured `clientKey`, $profile to `profile`,
-     * $opts['baseUrl'] to `cdnBaseUrl`.
+     * $opts['baseUrl'] to `cdnBaseUrl`. $opts['hideUntilReady'] (default false)
+     * adds `data-hide-until-ready="true"` (the loader hides the page until the
+     * strings are applied).
      */
     public function i18nScriptTag(?string $clientKey = null, ?string $profile = null, array $opts = []): string
     {
@@ -1005,9 +1029,263 @@ class Engine
         $key = $clientKey ?? $this->clientKey ?? '';
         $this->warnMissingTagSetting('i18nScriptTag', 'clientKey', $key);
         $src = htmlspecialchars($base . '/sdk/i18n/loader.js', ENT_QUOTES);
+        // Explicit close tag: HTML has no self-closing <script/> — the parser
+        // would swallow everything up to the next </script>.
         return '<script src="' . $src . '" '
             . self::attr('data-key', $key) . ' '
-            . self::attr('data-profile', $profile ?? $this->profile ?? 'en:prod') . '></script>';
+            . self::attr('data-profile', $this->i18nProfile($profile))
+            . (!empty($opts['hideUntilReady']) ? ' data-hide-until-ready="true"' : '')
+            . '></script>';
+    }
+
+    /**
+     * The profile's published strings blob — `['locale' => 'ru', 'strings' =>
+     * [key => value]]` (`locale` only when the CDN sent one) — or null when it
+     * cannot be had: offline / test mode, no key, network or HTTP failure. Never
+     * throws; a failure is logged at warn.
+     *
+     * Fetched from `{cdnBaseUrl}/sdk/i18n/strings?profile=…` with the PUBLIC
+     * client key (falling back to the server key, which the route also accepts
+     * for server-side use — it rides a request header, never the page), and
+     * cached in-process per (key, profile) for `i18nCacheTtl` seconds.
+     *
+     * @return array{locale?: string, strings: array<string, string>}|null
+     */
+    public function i18nLabels(?string $profile = null): ?array
+    {
+        $profile = $this->i18nProfile($profile);
+        // Test / offline / network-gated engines never fetch: t() renders keys.
+        if ($this->localMode || $this->offline) {
+            return null;
+        }
+        $key = ($this->clientKey ?? '') !== '' ? (string) $this->clientKey : $this->apiKey;
+        if ($key === '') {
+            $this->warnMissingTagSetting('i18nLabels', 'clientKey', $key);
+            return null;
+        }
+        $cacheKey = $key . '|' . $profile;
+        $now = microtime(true);
+        $hit = $this->i18nCache[$cacheKey] ?? null;
+        if ($hit !== null && $hit['expires'] > $now) {
+            return $hit['blob'];
+        }
+
+        $blob = null;
+        try {
+            $blob = $this->fetchI18nStrings($profile, $key);
+        } catch (\Throwable $e) {
+            Logger::warn("i18nLabels('$profile'): failed to fetch strings — " . $e->getMessage());
+        }
+        if ($blob === null) {
+            // Keep serving a stale copy rather than regressing a page to raw keys
+            // on a CDN blip; remember the failure briefly either way so a page
+            // with a hundred t() calls doesn't wait out a hundred timeouts.
+            $stale = $hit['blob'] ?? null;
+            $this->storeI18n($cacheKey, $stale, $now + min($this->i18nCacheTtl, 10));
+            return $stale;
+        }
+        $this->storeI18n($cacheKey, $blob, $now + $this->i18nCacheTtl);
+        return $blob;
+    }
+
+    /**
+     * Server-side translate — the PHP twin of sdk-ts's `i18n.t()` / sdk-ruby's
+     * `i18n_t`. Never throws; anything missing renders the key.
+     *
+     *  - `renderKeysOnly` (default: test env) returns $key verbatim.
+     *  - No strings blob, or no such key ⇒ the key.
+     *  - Plurals: a numeric `count` tries `key.<category>` (zero/one/two/few/many/
+     *    other, CLDR cardinal rules for the blob's locale), then `key.other`,
+     *    then `key`.
+     *  - `{{var}}` interpolation, then ICU `{count, plural, =0 {…} one {# …}
+     *    other {# …}}` blocks (exact `=N` beats the category; `#` is the count).
+     *
+     * @param array<string, mixed> $variables
+     */
+    public function t(string $key, array $variables = [], ?string $profile = null): string
+    {
+        try {
+            if ($this->rendersKeysOnly()) {
+                return $key;
+            }
+            $profile = $this->i18nProfile($profile);
+            $blob = $this->i18nLabels($profile);
+            if ($blob === null) {
+                return $key;
+            }
+            $strings = $blob['strings'];
+            $locale = $blob['locale'] ?? explode(':', $profile)[0];
+            $value = $key;
+            foreach (I18n\Plurals::candidateKeys($key, $variables, $locale) as $candidate) {
+                if (isset($strings[$candidate])) {
+                    $value = $strings[$candidate];
+                    break;
+                }
+            }
+            foreach ($variables as $name => $v) {
+                $value = str_replace('{{' . $name . '}}', self::i18nVarString($v), $value);
+            }
+            return I18n\Plurals::format($value, $variables, $locale);
+        } catch (\Throwable $e) {
+            Logger::warn("t('$key'): rendered the key — " . $e->getMessage());
+            return $key;
+        }
+    }
+
+    /**
+     * BCP 47 locale for a profile: the strings blob's `locale` when it was
+     * fetched, else the profile's language (`ru` for `ru:prod`, when it is
+     * shaped like a locale tag — a custom `marketing` profile is not), else `en`.
+     */
+    public function i18nLocale(?string $profile = null): string
+    {
+        $profile = $this->i18nProfile($profile);
+        $blob = $this->i18nLabels($profile);
+        $fromBlob = $blob['locale'] ?? null;
+        if (is_string($fromBlob) && $fromBlob !== '') {
+            return $fromBlob;
+        }
+        $head = explode(':', $profile)[0];
+        return preg_match('/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/', $head) === 1 ? $head : 'en';
+    }
+
+    /**
+     * Date / time / number / currency / list / relative-time formatters bound to
+     * {@see i18nLocale()} for the profile. See {@see I18n\Formatter}.
+     */
+    public function i18nFormat(?string $profile = null): I18n\Formatter
+    {
+        return new I18n\Formatter($this->i18nLocale($profile));
+    }
+
+    /**
+     * The profile's strings inlined as `<script id="i18n-data"
+     * type="application/json">…</script>` so the browser has them on first
+     * paint with no loader round-trip. `<`, `>`, `&` and U+2028/2029 are
+     * \u-escaped, so a value holding `</script>` or `<!--` cannot break out of
+     * the element. Empty string when the blob is unavailable.
+     */
+    public function i18nInlineData(?string $profile = null): string
+    {
+        $blob = $this->i18nLabels($this->i18nProfile($profile));
+        if ($blob === null) {
+            return '';
+        }
+        // strings must stay a JSON object even when empty ([] would be an array).
+        $blob['strings'] = (object) $blob['strings'];
+        $json = json_encode(
+            $blob,
+            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP
+                | JSON_INVALID_UTF8_SUBSTITUTE
+        );
+        if (!is_string($json)) {
+            return '';
+        }
+        return '<script id="i18n-data" type="application/json">' . $json . '</script>';
+    }
+
+    /**
+     * {@see i18nInlineData()} + {@see i18nScriptTag()} for one profile — both
+     * halves carry the SAME profile. The loader re-fetches whatever its
+     * data-profile names, so a loader left on the configured profile would
+     * replace the inlined per-user language with the default one (sdk-ruby #740).
+     *
+     * $opts: ['clientKey' => string, 'baseUrl' => string, 'hideUntilReady' => bool].
+     *
+     * @param array<string, mixed> $opts
+     */
+    public function i18nHeadTags(?string $profile = null, array $opts = []): string
+    {
+        $profile = $this->i18nProfile($profile);
+        $inline = $this->i18nInlineData($profile);
+        $loader = $this->i18nScriptTag($opts['clientKey'] ?? null, $profile, $opts);
+        return $inline === '' ? $loader : $inline . "\n" . $loader;
+    }
+
+    /**
+     * GET the strings blob. Protected so a test can stand in for the network.
+     *
+     * @return array{locale?: string, strings: array<string, string>}|null
+     */
+    protected function fetchI18nStrings(string $profile, string $sdkKey): ?array
+    {
+        $url = self::cdnBase($this->cdnBaseUrl) . '/sdk/i18n/strings?profile=' . rawurlencode($profile);
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER => ['X-SDK-Key: ' . $sdkKey, 'Accept: application/json'],
+            // Render-path fetch: a slow CDN must cost a page little, not hang it.
+            CURLOPT_CONNECTTIMEOUT => 1,
+            CURLOPT_TIMEOUT => 2,
+        ]);
+        $body = curl_exec($ch);
+        if ($body === false) {
+            $err = curl_error($ch);
+            curl_close($ch);
+            throw new \RuntimeException("GET /sdk/i18n/strings: $err");
+        }
+        $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if ($status !== 200) {
+            throw new \RuntimeException("GET /sdk/i18n/strings: HTTP $status");
+        }
+        $data = json_decode((string) $body, true);
+        return is_array($data) ? self::normalizeI18nBlob($data) : null;
+    }
+
+    /**
+     * Keep only what t() and the inline tag rely on: a string `locale` and a
+     * flat string map.
+     *
+     * @param array<mixed> $data
+     * @return array{locale?: string, strings: array<string, string>}
+     */
+    private static function normalizeI18nBlob(array $data): array
+    {
+        $strings = [];
+        foreach ((is_array($data['strings'] ?? null) ? $data['strings'] : []) as $k => $v) {
+            if (is_scalar($v)) {
+                $strings[(string) $k] = (string) $v;
+            }
+        }
+        $blob = ['strings' => $strings];
+        if (is_string($data['locale'] ?? null) && $data['locale'] !== '') {
+            $blob = ['locale' => $data['locale']] + $blob;
+        }
+        return $blob;
+    }
+
+    /** @param array<string, mixed>|null $blob */
+    private function storeI18n(string $cacheKey, ?array $blob, float $expires): void
+    {
+        // Bounded: profiles are few, but a caller deriving them from input mustn't grow this forever.
+        if (count($this->i18nCache) >= 200 && !isset($this->i18nCache[$cacheKey])) {
+            $this->i18nCache = [];
+        }
+        $this->i18nCache[$cacheKey] = ['blob' => $blob, 'expires' => $expires];
+    }
+
+    private function i18nProfile(?string $profile): string
+    {
+        return ($profile ?? '') !== '' ? (string) $profile : ($this->profile ?? 'en:prod');
+    }
+
+    private function rendersKeysOnly(): bool
+    {
+        return $this->renderKeysOnly ?? Env::isTestEnv();
+    }
+
+    /** `{{var}}` rendering of one variable value. */
+    private static function i18nVarString(mixed $v): string
+    {
+        if (is_string($v)) return $v;
+        if (is_bool($v)) return $v ? 'true' : 'false';
+        if (is_float($v)) return I18n\Plurals::fmtNum($v);
+        if (is_scalar($v)) return (string) $v;
+        if ($v instanceof \Stringable) return (string) $v;
+        if ($v === null) return '';
+        $json = json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        return is_string($json) ? $json : '';
     }
 
     /**
@@ -1054,6 +1332,12 @@ class Engine
         $this->profile = isset($opts['profile']) ? (string) $opts['profile'] : $this->profile;
         $this->projectId = isset($opts['projectId']) ? (string) $opts['projectId'] : $this->projectId;
         $this->cdnBaseUrl = isset($opts['cdnBaseUrl']) ? (string) $opts['cdnBaseUrl'] : $this->cdnBaseUrl;
+        if (isset($opts['i18nCacheTtl']) && is_numeric($opts['i18nCacheTtl'])) {
+            $this->i18nCacheTtl = max(0, (int) $opts['i18nCacheTtl']);
+        }
+        if (array_key_exists('renderKeysOnly', $opts)) {
+            $this->renderKeysOnly = $opts['renderKeysOnly'] === null ? null : (bool) $opts['renderKeysOnly'];
+        }
     }
 
     /**

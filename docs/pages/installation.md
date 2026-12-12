@@ -169,17 +169,20 @@ public function checkout(\Illuminate\Http\Request $request)
        (e.g. resources/views/layouts/app.blade.php): --}}
 <head>
     @shipeasyBootstrap($user)   {{-- SSR flags/experiments bootstrap tag --}}
-    @shipeasyI18n               {{-- i18n loader tag (with --i18n; reads config) --}}
+    @shipeasyI18nHead           {{-- i18n: inlined strings + loader tag (with --i18n; reads config) --}}
     @shipeasyDevtools           {{-- devtools overlay: Shift+Alt+S or ?se=1 --}}
     {{-- … --}}
 </head>
 ```
 
 `@shipeasyBootstrap($user)` echoes `Shipeasy\bootstrapScriptTag($user)`,
-`@shipeasyI18n` echoes `Shipeasy\i18nScriptTag()` and `@shipeasyDevtools` echoes
-`Shipeasy\devtoolsScriptTag()` — the provider forwards `shipeasy.client_key`,
-`shipeasy.i18n_profile` and `shipeasy.project_id` into `configure()`, so the tags
-need no arguments. Gate the devtools directive on your own staff check. Following
+`@shipeasyI18nHead` echoes `Shipeasy\i18nHeadTags()` (`@shipeasyI18n` is the
+loader tag alone) and `@shipeasyDevtools` echoes `Shipeasy\devtoolsScriptTag()` —
+the provider forwards `shipeasy.client_key`, `shipeasy.i18n_profile` and
+`shipeasy.project_id` into `configure()`, so the tags need no arguments. Pass a
+profile to render another language for this request: `@shipeasyI18nHead($profile)`.
+Translate server-side with `@shipeasyT('checkout.cta')` (HTML-escaped) — see
+[i18n](i18n.md). Gate the devtools directive on your own staff check. Following
 the Laravel convention, the install command does **not** edit your layout — it
 tells you where to place the directives.
 

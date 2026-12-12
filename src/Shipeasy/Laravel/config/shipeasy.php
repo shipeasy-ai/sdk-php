@@ -105,6 +105,31 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | i18n strings cache (seconds)
+    |--------------------------------------------------------------------------
+    |
+    | How long `Shipeasy\t()` / `@shipeasyT` / `@shipeasyI18nHead` reuse a
+    | fetched strings blob in-process before fetching it again. Only matters in
+    | long-running runtimes (Octane / Swoole / RoadRunner); under PHP-FPM the
+    | cache lives for one request.
+    |
+    */
+    'i18n_cache_ttl' => env('SHIPEASY_I18N_CACHE_TTL', 60),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Render i18n keys only (optional)
+    |--------------------------------------------------------------------------
+    |
+    | When true, `Shipeasy\t()` returns the KEY instead of the translation, so
+    | tests and snapshots assert stable data. Leave null for the default: on
+    | when APP_ENV is "testing" (or SHIPEASY_ENV / ENV is "test"), off otherwise.
+    |
+    */
+    'render_keys_only' => env('SHIPEASY_RENDER_KEYS_ONLY'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Log level
     |--------------------------------------------------------------------------
     |

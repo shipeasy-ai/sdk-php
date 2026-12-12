@@ -17,8 +17,9 @@ use Illuminate\Support\ServiceProvider;
  *   - registers `php artisan shipeasy:install`,
  *   - auto-configures the SDK from config (calls `\Shipeasy\configure()` once
  *     when a server key is present — first-config-wins, so it's safe), and
- *   - registers the `@shipeasyBootstrap` / `@shipeasyI18n` Blade directives the
- *     user places in their layout <head>.
+ *   - registers the `@shipeasyBootstrap` / `@shipeasyI18n` / `@shipeasyI18nHead`
+ *     Blade directives the user places in their layout <head>, plus
+ *     `@shipeasyT` for server-side translations.
  *
  * Extends Illuminate\Support\ServiceProvider, supplied by the host Laravel app
  * at runtime; this file is never autoloaded outside a Laravel context.
@@ -72,7 +73,15 @@ class ShipeasyServiceProvider extends ServiceProvider
             'clientKey' => (string) ($this->config('shipeasy.client_key') ?? ''),
             'profile' => (string) ($this->config('shipeasy.i18n_profile') ?? 'en:prod'),
             'projectId' => (string) ($this->config('shipeasy.project_id') ?? ''),
+            'i18nCacheTtl' => (int) ($this->config('shipeasy.i18n_cache_ttl') ?? 60),
         ];
+
+        // Only forward an explicit render_keys_only so the default (keys under
+        // APP_ENV=testing) still applies when it is unset.
+        $renderKeysOnly = $this->config('shipeasy.render_keys_only');
+        if ($renderKeysOnly !== null) {
+            $opts['renderKeysOnly'] = (bool) $renderKeysOnly;
+        }
 
         // Master network egress switch. Only forward it when explicitly set so an
         // absent config falls through to the environment-derived default (egress
@@ -112,8 +121,10 @@ class ShipeasyServiceProvider extends ServiceProvider
     /**
      * Register the layout helpers the user places in their Blade <head>:
      *   @shipeasyBootstrap($user) — SSR flags/experiments bootstrap tag
-     *   @shipeasyI18n             — i18n loader tag (public client key + profile)
-     *   @shipeasyDevtools         — devtools overlay tag (Shift+Alt+S or ?se=1)
+     *   @shipeasyI18n($profile?)     — i18n loader tag (public client key + profile)
+     *   @shipeasyI18nHead($profile?) — inlined strings + loader tag, same profile
+     *   @shipeasyT('key', [...])     — server-side translation, HTML-escaped
+     *   @shipeasyDevtools            — devtools overlay tag (Shift+Alt+S or ?se=1)
      */
     private function registerBladeDirectives(): void
     {
@@ -128,8 +139,22 @@ class ShipeasyServiceProvider extends ServiceProvider
 
         Blade::directive('shipeasyI18n', static function (string $expression): string {
             // The client key + profile are already on the engine (configureSdk
-            // forwards them), so the tag needs no arguments.
-            return "<?php echo \\Shipeasy\\i18nScriptTag(); ?>";
+            // forwards them), so the tag needs no arguments; a profile argument
+            // overrides the configured one for this render.
+            $profile = trim($expression) === '' ? 'null' : $expression;
+            return "<?php echo \\Shipeasy\\i18nScriptTag(null, {$profile}); ?>";
+        });
+
+        Blade::directive('shipeasyI18nHead', static function (string $expression): string {
+            // Inline data + loader for ONE profile, so the loader never swaps the
+            // inlined per-user language for the configured default.
+            $profile = trim($expression) === '' ? 'null' : $expression;
+            return "<?php echo \\Shipeasy\\i18nHeadTags({$profile}); ?>";
+        });
+
+        Blade::directive('shipeasyT', static function (string $expression): string {
+            // Escaped like {{ }}: a translation is text, not markup.
+            return "<?php echo e(\\Shipeasy\\t({$expression})); ?>";
         });
 
         Blade::directive('shipeasyDevtools', static function (string $expression): string {
