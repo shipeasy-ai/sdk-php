@@ -8,8 +8,13 @@ The PHP SDK now has the same i18n surface as sdk-ruby 4.9.1 / sdk-ts 9.7.0
 (shipeasy ops #743 / #744 / #740 parity). All package-level functions over the
 configured SDK; no separate i18n setup.
 
-- `Shipeasy\t($key, $variables = [], $profile = null)` — server-side translate.
-  Missing strings or key render the key (never throws); `{{var}}` interpolation;
+- `Shipeasy\t($key, $fallback = null, $variables = [], $profile = null)` —
+  server-side translate, same contract as sdk-ts's `i18n.t(key, fallback, vars)`
+  and sdk-ruby's `Shipeasy::I18n.t`. A missing key or an unfetchable profile
+  renders `$fallback` (same interpolation + plural rules), else the key; an array
+  in the fallback position is taken as the variables; render-keys-only and
+  offline / test-mode engines return the key verbatim. Never throws;
+  `{{var}}` interpolation;
   a numeric `count` picks `key.<category>` → `key.other` → `key` by CLDR cardinal
   rules; ICU `{count, plural, =0 {…} one {# …} other {# …}}` blocks are expanded
   (exact `=N` wins, `#` is the count, nesting ok). The plural table is a port of
@@ -34,7 +39,7 @@ configured SDK; no separate i18n setup.
 - New `renderKeysOnly` configure option: `t()` returns the key verbatim. Defaults
   on when `SHIPEASY_ENV` / `APP_ENV` / `ENV` is `test` or `testing`
   (`Shipeasy\Env::isTestEnv()`).
-- Laravel: `@shipeasyI18nHead($profile?)`, `@shipeasyT('key', [...])` (escaped),
+- Laravel: `@shipeasyI18nHead($profile?)`, `@shipeasyT('key', 'Fallback', [...])` (escaped),
   `@shipeasyI18n($profile?)`; config `i18n_cache_ttl`, `render_keys_only`.
 
 ## 0.28.0 — 2026-11-21

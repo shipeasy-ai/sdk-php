@@ -1089,39 +1089,49 @@ class Engine
     }
 
     /**
-     * Server-side translate — the PHP twin of sdk-ts's `i18n.t()` / sdk-ruby's
-     * `i18n_t`. Never throws; anything missing renders the key.
+     * Server-side translate — the PHP twin of sdk-ts's `i18n.t(key, fallback,
+     * vars)` / sdk-ruby's `Shipeasy::I18n.t`. Never throws.
      *
-     *  - `renderKeysOnly` (default: test env) returns $key verbatim.
-     *  - No strings blob, or no such key ⇒ the key.
+     *  - `renderKeysOnly` (default: test env), and an offline / test-mode engine
+     *    (nothing can be fetched by design), return $key verbatim.
+     *  - A missing key, or a profile whose strings can't be fetched, renders
+     *    $fallback — through the same interpolation and plural rules — or, with
+     *    no fallback, the key.
      *  - Plurals: a numeric `count` tries `key.<category>` (zero/one/two/few/many/
      *    other, CLDR cardinal rules for the blob's locale), then `key.other`,
      *    then `key`.
      *  - `{{var}}` interpolation, then ICU `{count, plural, =0 {…} one {# …}
      *    other {# …}}` blocks (exact `=N` beats the category; `#` is the count).
      *
+     * An array in the $fallback position is taken as the variables (Ruby's
+     * trick), so `t('k', ['count' => 2])` reads naturally; explicit $variables
+     * win on a clash.
+     *
+     * @param string|array<string, mixed>|null $fallback
      * @param array<string, mixed> $variables
      */
-    public function t(string $key, array $variables = [], ?string $profile = null): string
+    public function t(string $key, string|array|null $fallback = null, array $variables = [], ?string $profile = null): string
     {
         try {
-            if ($this->rendersKeysOnly()) {
+            if (is_array($fallback)) {
+                $variables = $variables + $fallback;
+                $fallback = null;
+            }
+            if ($this->rendersKeysOnly() || $this->localMode || $this->offline) {
                 return $key;
             }
             $profile = $this->i18nProfile($profile);
             $blob = $this->i18nLabels($profile);
-            if ($blob === null) {
-                return $key;
-            }
-            $strings = $blob['strings'];
+            $strings = $blob['strings'] ?? [];
             $locale = $blob['locale'] ?? explode(':', $profile)[0];
-            $value = $key;
+            $value = null;
             foreach (I18n\Plurals::candidateKeys($key, $variables, $locale) as $candidate) {
                 if (isset($strings[$candidate])) {
                     $value = $strings[$candidate];
                     break;
                 }
             }
+            $value ??= $fallback ?? $key;
             foreach ($variables as $name => $v) {
                 $value = str_replace('{{' . $name . '}}', self::i18nVarString($v), $value);
             }

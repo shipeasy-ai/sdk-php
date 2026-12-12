@@ -180,8 +180,9 @@ configs. Reference: <https://shipeasy-ai.github.io/sdk-php/pages/openfeature.md>
 
 ## i18n + SSR
 
-Server-side: translate with `t()` (plurals via a numeric `count`; missing ⇒ the
-key, never throws), format in the profile's locale with `i18nFormat()`, and emit
+Server-side: translate with `t($key, $fallback, $variables, $profile)` (plurals
+via a numeric `count`; missing ⇒ the fallback, else the key; never throws; an
+array as 2nd arg is the variables), format in the profile's locale with `i18nFormat()`, and emit
 the head tags — inlined strings + loader (public client key), both for the same
 profile. The **browser** client SDK's `t()` handles client-rendered markup.
 
@@ -192,8 +193,9 @@ use function Shipeasy\i18nFormat;
 use function Shipeasy\i18nHeadTags;
 use function Shipeasy\t;
 
-echo t('cart.items', ['count' => 3]);          // cart.items.one/.few/.many/.other, {{count}}
-echo t('greeting', ['name' => $n], 'ru:prod');  // per-call profile
+echo t('cart.items', ['count' => 3]);                // cart.items.one/.few/.many/.other, {{count}}
+echo t('email.subject', 'Welcome, {{name}}', ['name' => $n]); // fallback for a missing key
+echo t('greeting', ['name' => $n], profile: 'ru:prod'); // per-call profile
 echo i18nFormat()->currency(10, 'EUR');         // also date/time/number/list/relative
 
 // Every argument is optional — clientKey / profile / projectId / cdnBaseUrl all
@@ -207,7 +209,7 @@ $head = bootstrapScriptTag($user, ['anonId' => $anonId])
 `test`/`testing`) and whenever the SDK is offline (`configureForTesting`, or
 non-production without `isNetworkEnabled`). `ext-intl` is optional: without it
 the formatters render locale-neutral. Laravel: `@shipeasyI18nHead($profile?)`,
-`@shipeasyT('key', [...])`.
+`@shipeasyT('key', 'Fallback', [...])`.
 
 Reference: <https://shipeasy-ai.github.io/sdk-php/pages/i18n.md> ·
 <https://shipeasy-ai.github.io/sdk-php/pages/advanced.md>

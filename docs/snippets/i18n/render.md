@@ -6,13 +6,17 @@ ran at startup — see Installation.
 use function Shipeasy\i18nFormat;
 use function Shipeasy\t;
 
-// t($key, $variables = [], $profile = null)
-//   $key       — the i18n key; returned verbatim when missing (never throws)
+// t($key, $fallback = null, $variables = [], $profile = null)
+//   $key       — the i18n key (never throws)
+//   $fallback  — optional copy for a missing key, rendered like a translation;
+//                without it a missing key renders the key. An array here is
+//                taken as $variables.
 //   $variables — fills {{var}} placeholders; a numeric 'count' picks the
 //                plural key (key.one / key.few / key.many / key.other)
 //   $profile   — optional: this request's profile, default '{{PROFILE}}'
-echo t('checkout.cta');
+echo t('checkout.cta', 'Buy now');
 echo t('cart.items', ['count' => $count]);
+echo t('greeting', 'Hi {{name}}', ['name' => $name], profile: '{{PROFILE}}');
 
 // i18nFormat($profile = null) — formatters bound to the profile's locale
 $f = i18nFormat();

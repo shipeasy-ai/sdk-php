@@ -123,7 +123,7 @@ class ShipeasyServiceProvider extends ServiceProvider
      *   @shipeasyBootstrap($user) — SSR flags/experiments bootstrap tag
      *   @shipeasyI18n($profile?)     — i18n loader tag (public client key + profile)
      *   @shipeasyI18nHead($profile?) — inlined strings + loader tag, same profile
-     *   @shipeasyT('key', [...])     — server-side translation, HTML-escaped
+     *   @shipeasyT('key', 'Fallback'?, [...]) — server-side translation, HTML-escaped
      *   @shipeasyDevtools            — devtools overlay tag (Shift+Alt+S or ?se=1)
      */
     private function registerBladeDirectives(): void

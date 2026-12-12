@@ -214,30 +214,38 @@ function i18nScriptTag(?string $clientKey = null, ?string $profile = null, array
 
 /**
  * Server-side translate, via the configured global engine — call
- * {@see configure()} first. Never throws: anything missing renders the key.
+ * {@see configure()} first. Same contract as sdk-ts's `i18n.t(key, fallback,
+ * vars)`. Never throws.
  *
  * ```php
  * echo Shipeasy\t('checkout.cta');
- * echo Shipeasy\t('cart.items', ['count' => 3]);          // cart.items.one / .few / .many / .other
- * echo Shipeasy\t('greeting', ['name' => $name], 'ru:prod'); // per-call profile
+ * echo Shipeasy\t('checkout.cta', 'Buy now');                    // fallback copy
+ * echo Shipeasy\t('email.subject', 'Welcome, {{name}}', ['name' => $name]);
+ * echo Shipeasy\t('cart.items', ['count' => 3]);                 // array here = variables
+ * echo Shipeasy\t('greeting', ['name' => $name], profile: 'ru:prod'); // per-call profile
  * ```
  *
+ * - A missing key, or a profile whose strings can't be fetched, renders
+ *   $fallback with the same variables and plural rules; with no fallback, the key.
  * - `{{var}}` placeholders are replaced from $variables.
  * - A numeric `count` picks the plural key `key.<category>` (CLDR cardinal rules
  *   for the profile's locale: zero/one/two/few/many/other), then `key.other`,
  *   then `key`.
  * - ICU blocks in a value — `{count, plural, =0 {none} one {# item} other {# items}}`
  *   — are expanded (`=N` beats the category; `#` is the number).
- * - With `renderKeysOnly` (default on in a test env) the key comes back verbatim.
+ * - With `renderKeysOnly` (default on in a test env), and on an offline / test-mode
+ *   engine, the key comes back verbatim.
  * - Translations are fetched once per (key, profile) and cached in-process for
- *   `i18nCacheTtl` seconds; offline / test engines never fetch, so they render keys.
+ *   `i18nCacheTtl` seconds.
  *
+ * @param string|array<string, mixed>|null $fallback Copy for a missing key; an
+ *        array here is taken as $variables.
  * @param array<string, mixed> $variables
  * @param string|null $profile Defaults to the `profile` passed to configure().
  */
-function t(string $key, array $variables = [], ?string $profile = null): string
+function t(string $key, string|array|null $fallback = null, array $variables = [], ?string $profile = null): string
 {
-    return _requireGlobal('t')->t($key, $variables, $profile);
+    return _requireGlobal('t')->t($key, $fallback, $variables, $profile);
 }
 
 /**

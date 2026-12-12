@@ -151,7 +151,55 @@ final class I18nTest extends TestCase
         $this->assertSame('3 items', $e->t('cart.count', ['count' => 3]));
         $this->assertSame('missing.key', $e->t('missing.key'));
         // fetch failure for this profile ⇒ key, no throw
-        $this->assertSame('cart.count', $e->t('cart.count', ['count' => 3], 'de:prod'));
+        $this->assertSame('cart.count', $e->t('cart.count', ['count' => 3], profile: 'de:prod'));
+    }
+
+    public function testMissingKeyRendersTheFallbackWithVariablesAndPlurals(): void
+    {
+        $e = $this->engine(['en:prod' => ['locale' => 'en', 'strings' => ['hi' => 'Hi {{name}}']]]);
+        // a present key ignores the fallback
+        $this->assertSame('Hi Sam', $e->t('hi', 'Hello {{name}}', ['name' => 'Sam']));
+        $this->assertSame('Welcome, Sam', $e->t('email.subject', 'Welcome, {{name}}', ['name' => 'Sam']));
+        $this->assertSame(
+            '1 question',
+            $e->t('q.count', '{count, plural, one {# question} other {# questions}}', ['count' => 1])
+        );
+        $this->assertSame(
+            '5 questions',
+            $e->t('q.count', '{count, plural, one {# question} other {# questions}}', ['count' => 5])
+        );
+        // no fallback ⇒ the key
+        $this->assertSame('missing', $e->t('missing'));
+    }
+
+    public function testUnfetchableProfileRendersTheFallbackInTheProfileLocale(): void
+    {
+        $e = $this->engine([]);
+        $this->assertSame(
+            '3 вопроса',
+            $e->t('q', '{count, plural, one {# вопрос} few {# вопроса} many {# вопросов} other {# вопроса}}', ['count' => 3], 'ru:prod')
+        );
+        $this->assertSame('q', $e->t('q', null, ['count' => 3], 'ru:prod'));
+    }
+
+    public function testAnArrayInTheFallbackPositionIsTheVariables(): void
+    {
+        $e = $this->engine(['ru:prod' => ['locale' => 'ru', 'strings' => self::RU]], ['profile' => 'ru:prod']);
+        $this->assertSame('5 вопросов', $e->t('q.count', ['count' => 5]));
+        // explicit $variables win on a clash
+        $this->assertSame('2 вопроса', $e->t('q.count', ['count' => 5], ['count' => 2]));
+    }
+
+    public function testFallbackNeverReplacesTheKeyInKeysOnlyOrOfflineModes(): void
+    {
+        $e = $this->engine(['en:prod' => ['strings' => []]], ['renderKeysOnly' => true]);
+        $this->assertSame('a.b', $e->t('a.b', 'Fallback {{x}}', ['x' => 1]));
+
+        Engine::configureForTesting(['renderKeysOnly' => false]);
+        $this->assertSame('a.b', \Shipeasy\t('a.b', 'Fallback'));
+
+        $offline = new Engine('srv_key', null, 'prod', true, null, [], null, 'silent', true, false);
+        $this->assertSame('a.b', $offline->t('a.b', 'Fallback'));
     }
 
     public function testInterpolatesEveryVariable(): void
@@ -202,7 +250,7 @@ final class I18nTest extends TestCase
         $e->t('k');
         $e->t('k');
         $e->i18nLocale();
-        $e->t('k', [], 'ru:prod');
+        $e->t('k', profile: 'ru:prod');
         $this->assertSame(['en:prod', 'ru:prod'], $e->calls);
         $this->assertSame('sdk_client_abc', $e->keys[0]);
     }
@@ -340,6 +388,7 @@ final class I18nTest extends TestCase
         $e = $this->engine(['ru:prod' => ['locale' => 'ru', 'strings' => self::RU]], ['profile' => 'ru:prod']);
         Engine::setDefault($e);
         $this->assertSame('5 вопросов', \Shipeasy\t('q.count', ['count' => 5]));
+        $this->assertSame('Fallback 2', \Shipeasy\t('nope', 'Fallback {{n}}', ['n' => 2], 'ru:prod'));
         $this->assertSame('ru', \Shipeasy\i18nLocale());
         $this->assertSame('ru', \Shipeasy\i18nFormat()->locale());
         $this->assertSame(self::RU, \Shipeasy\i18nLabels()['strings']);
