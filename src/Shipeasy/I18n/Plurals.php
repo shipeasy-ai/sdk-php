@@ -11,13 +11,14 @@ namespace Shipeasy\I18n;
  * 1. Suffix keys — with a numeric `count`, `t('q.count', ['count' => 5])` looks
  *    up `q.count.<category>` (zero/one/two/few/many/other), then `q.count.other`,
  *    then `q.count`.
- * 2. ICU blocks in a value — `{count, plural, =0 {…} one {# …} other {# …}}`;
- *    `#` is the count and an exact `=N` branch wins over the category.
+ * 2. ICU `plural` / `selectordinal` blocks in a value are expanded by
+ *    {@see Message}, which asks this class for the category.
  *
- * The CLDR cardinal rules are inlined below instead of asking ext-intl: intl is
- * optional for this package, and the same template must pick the same branch on
- * every host — with or without intl, and in every Shipeasy server SDK (the table
- * is identical to the Ruby one). Any locale not listed uses the English rule.
+ * The CLDR cardinal and ordinal rules are inlined below instead of asking
+ * ext-intl: intl is optional for this package, and the same template must pick
+ * the same branch on every host — with or without intl, and in every Shipeasy
+ * server SDK (the cardinal table is identical to the Ruby one). Any locale not
+ * listed uses the English rule.
  *
  * @internal Use Engine::t() / Shipeasy\t(); the helpers here are public for tests.
  */
@@ -39,16 +40,36 @@ final class Plurals
         'id' => 'other', 'ms' => 'other',
     ];
 
-    private const HEAD = '/\{\s*(\w+)\s*,\s*plural\s*,/';
+    /**
+     * Language → CLDR ORDINAL rule family (`selectordinal`), for every language
+     * RULES covers. Unlisted ⇒ the English rule, as for cardinals.
+     */
+    private const ORDINAL_RULES = [
+        'en' => 'en',
+        'de' => 'other', 'nl' => 'other', 'da' => 'other', 'nb' => 'other', 'no' => 'other',
+        'fi' => 'other', 'et' => 'other', 'es' => 'other', 'el' => 'other', 'tr' => 'other',
+        'bg' => 'other', 'he' => 'other', 'pt' => 'other', 'ru' => 'other', 'pl' => 'other',
+        'cs' => 'other', 'sk' => 'other', 'ar' => 'other', 'ja' => 'other', 'zh' => 'other',
+        'ko' => 'other', 'th' => 'other', 'id' => 'other',
+        'sv' => 'sv',
+        'it' => 'it',
+        'ca' => 'ca',
+        'hu' => 'hu',
+        'fr' => 'one_is_1', 'vi' => 'one_is_1', 'ms' => 'one_is_1',
+        'uk' => 'uk',
+        'be' => 'be',
+    ];
 
     /**
-     * CLDR cardinal category of $n in $locale. Accepts a profile (`ru:prod`) or a
-     * BCP 47 / POSIX tag (`pt-BR`, `pt_BR`); only the language is consulted.
+     * CLDR category of $n in $locale — `cardinal` (plural, the default) or
+     * `ordinal` (selectordinal). Accepts a profile (`ru:prod`) or a BCP 47 /
+     * POSIX tag (`pt-BR`, `pt_BR`); only the language is consulted.
      */
-    public static function category(?string $locale, int|float $n): string
+    public static function category(?string $locale, int|float $n, string $type = 'cardinal'): string
     {
         $parts = preg_split('/[:_\-]/', (string) $locale);
         $lang = strtolower($parts[0] ?? '');
+        if ($type === 'ordinal') return self::ordinal($lang, $n);
         // CLDR `v != 0`: a value with a fraction is never "one" in English etc.
         // 1.0 counts as an integer, as in Ruby (n == n.floor).
         $int = is_int($n) || $n == floor($n);
@@ -121,85 +142,39 @@ final class Plurals
         return $cat === 'other' ? ["$key.other", $key] : ["$key.$cat", "$key.other", $key];
     }
 
-    /**
-     * Expand ICU plural blocks; malformed blocks or a non-numeric variable leave
-     * the text verbatim. Byte offsets are safe on UTF-8: `{`, `}` and ASCII
-     * whitespace never occur inside a multi-byte sequence.
-     *
-     * @param array<string|int, mixed> $variables
-     */
-    public static function format(string $text, array $variables, ?string $locale): string
+    /** CLDR ordinal category; a value with a fraction is always `other`. */
+    private static function ordinal(string $lang, int|float $n): string
     {
-        if (!str_contains($text, 'plural')) return $text;
-        $out = '';
-        $last = 0;
-        $pos = 0;
-        while (preg_match(self::HEAD, $text, $m, PREG_OFFSET_CAPTURE, $pos) === 1) {
-            $start = $m[0][1];
-            $headEnd = $start + strlen($m[0][0]);
-            $pos = $headEnd;
-            $blockEnd = self::balancedEnd($text, $start);
-            $v = $variables[$m[1][0]] ?? null;
-            if ($blockEnd === null || !(is_int($v) || (is_float($v) && is_finite($v)))) continue;
-
-            $branches = self::parseBranches(substr($text, $headEnd, $blockEnd - 1 - $headEnd));
-            if ($branches === null) continue;
-
-            $chosen = $branches['=' . self::fmtNum($v)]
-                ?? $branches[self::category($locale, $v)]
-                ?? $branches['other']
-                ?? null;
-            if ($chosen === null) continue;
-
-            $out .= substr($text, $last, $start - $last)
-                . str_replace('#', self::fmtNum($v), self::format($chosen, $variables, $locale));
-            $last = $pos = $blockEnd;
+        $abs = abs($n);
+        if ($abs != floor($abs)) return 'other';
+        $i = (int) $abs;
+        $m10 = $i % 10;
+        $m100 = $i % 100;
+        switch (self::ORDINAL_RULES[$lang] ?? 'en') {
+            case 'other':
+                return 'other';
+            case 'one_is_1': // fr, vi, ms
+                return $i === 1 ? 'one' : 'other';
+            case 'sv':
+                return ($m10 === 1 || $m10 === 2) && $m100 !== 11 && $m100 !== 12 ? 'one' : 'other';
+            case 'it':
+                return in_array($i, [8, 11, 80, 800], true) ? 'many' : 'other';
+            case 'ca':
+                if ($i === 1 || $i === 3) return 'one';
+                if ($i === 2) return 'two';
+                if ($i === 4) return 'few';
+                return 'other';
+            case 'hu':
+                return $i === 1 || $i === 5 ? 'one' : 'other';
+            case 'uk':
+                return $m10 === 3 && $m100 !== 13 ? 'few' : 'other';
+            case 'be':
+                return ($m10 === 2 || $m10 === 3) && $m100 !== 12 && $m100 !== 13 ? 'few' : 'other';
+            default: // en
+                if ($m10 === 1 && $m100 !== 11) return 'one';
+                if ($m10 === 2 && $m100 !== 12) return 'two';
+                if ($m10 === 3 && $m100 !== 13) return 'few';
+                return 'other';
         }
-        return $last === 0 ? $text : $out . substr($text, $last);
-    }
-
-    /** `5.0` renders as `5`, like Ruby's fmt_num and JS's String(5). */
-    public static function fmtNum(int|float $v): string
-    {
-        if (is_float($v) && $v == floor($v) && abs($v) < PHP_INT_MAX) return (string) (int) $v;
-        return (string) $v;
-    }
-
-    /** Index just past the `}` closing the `{` at $open, or null. */
-    private static function balancedEnd(string $s, int $open): ?int
-    {
-        $depth = 0;
-        $len = strlen($s);
-        for ($i = $open; $i < $len; $i++) {
-            if ($s[$i] === '{') {
-                $depth++;
-            } elseif ($s[$i] === '}') {
-                $depth--;
-                if ($depth === 0) return $i + 1;
-            }
-        }
-        return null;
-    }
-
-    /** @return array<string, string>|null */
-    private static function parseBranches(string $spec): ?array
-    {
-        $branches = [];
-        $i = 0;
-        $len = strlen($spec);
-        while (true) {
-            while ($i < $len && ctype_space($spec[$i])) $i++;
-            if ($i >= $len) break;
-            $selStart = $i;
-            while ($i < $len && $spec[$i] !== '{' && !ctype_space($spec[$i])) $i++;
-            $selector = substr($spec, $selStart, $i - $selStart);
-            while ($i < $len && ctype_space($spec[$i])) $i++;
-            if ($selector === '' || $i >= $len || $spec[$i] !== '{') return null;
-            $close = self::balancedEnd($spec, $i);
-            if ($close === null) return null;
-            $branches[$selector] = substr($spec, $i + 1, $close - 1 - ($i + 1));
-            $i = $close;
-        }
-        return $branches;
     }
 }

@@ -8,6 +8,7 @@ use PHPUnit\Framework\TestCase;
 use Shipeasy\Engine;
 use Shipeasy\Env;
 use Shipeasy\I18n\Formatter;
+use Shipeasy\I18n\Message;
 use Shipeasy\I18n\Plurals;
 
 /**
@@ -117,14 +118,14 @@ final class I18nTest extends TestCase
 
     public function testLeavesMalformedBlocksAndMissingVariablesVerbatim(): void
     {
-        $this->assertSame('{n, plural, one {x}', Plurals::format('{n, plural, one {x}', ['n' => 1], 'en'));
+        $this->assertSame('{n, plural, one {x}', Message::format('{n, plural, one {x}', ['n' => 1], 'en'));
         $this->assertSame(
             '{n, plural, one {x} other {y}}',
-            Plurals::format('{n, plural, one {x} other {y}}', [], 'en')
+            Message::format('{n, plural, one {x} other {y}}', [], 'en')
         );
         $this->assertSame(
             'a 3 ms',
-            Plurals::format('{n, plural, one {a {m, plural, one {# m} other {# ms}}} other {# n}}', ['n' => 1, 'm' => 3], 'en')
+            Message::format('{n, plural, one {a {m, plural, one {# m} other {# ms}}} other {# n}}', ['n' => 1, 'm' => 3], 'en')
         );
     }
 
@@ -141,6 +142,25 @@ final class I18nTest extends TestCase
         $this->assertSame('many', Plurals::category('cs', 1.5));
         $this->assertSame('one', Plurals::category('en', 1.0));
         $this->assertSame('other', Plurals::category('en', 1.5));
+        // ordinal (selectordinal) table — CLDR, checked against Intl.PluralRules
+        $this->assertSame('one', Plurals::category('en', 21, 'ordinal'));
+        $this->assertSame('two', Plurals::category('en', 102, 'ordinal'));
+        $this->assertSame('few', Plurals::category('en', 23, 'ordinal'));
+        $this->assertSame('other', Plurals::category('en', 13, 'ordinal'));
+        $this->assertSame('other', Plurals::category('en', 1.5, 'ordinal'));
+        $this->assertSame('one', Plurals::category('en', -1, 'ordinal'));
+        $this->assertSame('one', Plurals::category('fr', 1, 'ordinal'));
+        $this->assertSame('other', Plurals::category('fr', 2, 'ordinal'));
+        $this->assertSame('one', Plurals::category('sv', 22, 'ordinal'));
+        $this->assertSame('other', Plurals::category('sv', 12, 'ordinal'));
+        $this->assertSame('many', Plurals::category('it', 800, 'ordinal'));
+        $this->assertSame('few', Plurals::category('ca', 4, 'ordinal'));
+        $this->assertSame('one', Plurals::category('hu', 5, 'ordinal'));
+        $this->assertSame('few', Plurals::category('uk', 23, 'ordinal'));
+        $this->assertSame('few', Plurals::category('be', 22, 'ordinal'));
+        $this->assertSame('one', Plurals::category('ms', 1, 'ordinal'));
+        $this->assertSame('other', Plurals::category('ru:prod', 3, 'ordinal'));
+        $this->assertSame('one', Plurals::category('xx-unknown', 1, 'ordinal'));
     }
 
     // ---- t() ----
@@ -170,6 +190,47 @@ final class I18nTest extends TestCase
         );
         // no fallback ⇒ the key
         $this->assertSame('missing', $e->t('missing'));
+    }
+
+    public function testRendersSelectAndOrdinalThroughT(): void
+    {
+        $e = $this->engine(['en:prod' => ['locale' => 'en', 'strings' => [
+            'reply' => '{gender, select, female {She} male {He} other {They}} replied',
+            'place' => 'You finished {n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}',
+        ]]]);
+        $this->assertSame('She replied', $e->t('reply', ['gender' => 'female']));
+        $this->assertSame('They replied', $e->t('reply', ['gender' => 'robot']));
+        $this->assertSame('You finished 22nd', $e->t('place', ['n' => 22]));
+        // the fallback is a message too
+        $this->assertSame('He left', $e->t('gone', '{g, select, male {He} other {They}} left', ['g' => 'male']));
+        // a missing variable leaves the block verbatim
+        $this->assertSame('{gender, select, female {She} male {He} other {They}} replied', $e->t('reply'));
+    }
+
+    public function testRendersDatesThroughTInTheProfileLocale(): void
+    {
+        if (!extension_loaded('intl')) {
+            $this->markTestSkipped('ext-intl not loaded');
+        }
+        $e = $this->engine(['ru:prod' => ['locale' => 'ru', 'strings' => [
+            'due' => 'Срок {d, date}',
+        ]]], ['profile' => 'ru:prod']);
+        $this->assertSame('Срок 05.03.2026', $e->t('due', ['d' => '2026-03-05T12:00:00Z']));
+        $this->assertSame('Срок 05.03.2026', $e->t('due', ['d' => new \DateTimeImmutable('2026-03-05T12:00:00Z')]));
+        // an int is epoch MILLISECONDS, as in every Shipeasy SDK
+        $this->assertSame('Срок 05.03.2026', $e->t('due', ['d' => 1772712000000]));
+        $this->assertSame('Срок {d, date}', $e->t('due', ['d' => 'tomorrow']));
+        $this->assertSame(
+            'Due March 5, 2026',
+            $e->t('due.en', 'Due {d, date, long}', ['d' => '2026-03-05T12:00:00Z'], 'en:prod')
+        );
+    }
+
+    public function testVariableValuesAreNeverParsedAndNullStaysVerbatim(): void
+    {
+        $e = $this->engine(['en:prod' => ['locale' => 'en', 'strings' => ['hi' => 'Hi {{name}} {n, plural, one {# x} other {# xs}}']]]);
+        $this->assertSame('Hi {n} 2 xs', $e->t('hi', ['name' => '{n}', 'n' => 2]));
+        $this->assertSame('Hi {{name}} 1 x', $e->t('hi', ['name' => null, 'n' => 1]));
     }
 
     public function testUnfetchableProfileRendersTheFallbackInTheProfileLocale(): void

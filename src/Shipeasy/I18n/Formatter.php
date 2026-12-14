@@ -433,6 +433,9 @@ final class Formatter
                 'currency' => \NumberFormatter::CURRENCY,
                 default => \NumberFormatter::DECIMAL,
             });
+            // Intl.NumberFormat rounds half away from zero (`halfExpand`); ICU's
+            // default is half-even, which would render 2.5 as "2" where sdk-ts says "3".
+            $f->setAttribute(\NumberFormatter::ROUNDING_MODE, \NumberFormatter::ROUND_HALFUP);
             if (isset($o['minimumIntegerDigits'])) {
                 $f->setAttribute(\NumberFormatter::MIN_INTEGER_DIGITS, (int) $o['minimumIntegerDigits']);
             }

@@ -11,12 +11,16 @@ use function Shipeasy\t;
 //   $fallback  — optional copy for a missing key, rendered like a translation;
 //                without it a missing key renders the key. An array here is
 //                taken as $variables.
-//   $variables — fills {{var}} placeholders; a numeric 'count' picks the
-//                plural key (key.one / key.few / key.many / key.other)
+//   $variables — fills the message: {{var}} / {var}, {n, number}, {d, date},
+//                {n, plural, …}, {n, selectordinal, …}, {g, select, …}; a
+//                numeric 'count' also picks the plural key (key.one / key.few /
+//                key.many / key.other)
 //   $profile   — optional: this request's profile, default '{{PROFILE}}'
 echo t('checkout.cta', 'Buy now');
 echo t('cart.items', ['count' => $count]);
 echo t('greeting', 'Hi {{name}}', ['name' => $name], profile: '{{PROFILE}}');
+echo t('reply', '{gender, select, female {She} male {He} other {They}} replied', ['gender' => $gender]);
+echo t('due', 'Due {d, date, long}', ['d' => $task->dueAt]); // DateTimeInterface | epoch ms | ISO string
 
 // i18nFormat($profile = null) — formatters bound to the profile's locale
 $f = i18nFormat();

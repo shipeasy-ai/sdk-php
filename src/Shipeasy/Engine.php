@@ -25,7 +25,7 @@ class Engine
      * This is the single runtime source of truth — keep it in sync with the
      * `version` field in composer.json (composer exposes no runtime constant).
      */
-    public const VERSION = '0.29.0';
+    public const VERSION = '0.30.0';
 
     private string $apiKey;
     private string $baseUrl;
@@ -1100,8 +1100,10 @@ class Engine
      *  - Plurals: a numeric `count` tries `key.<category>` (zero/one/two/few/many/
      *    other, CLDR cardinal rules for the blob's locale), then `key.other`,
      *    then `key`.
-     *  - `{{var}}` interpolation, then ICU `{count, plural, =0 {…} one {# …}
-     *    other {# …}}` blocks (exact `=N` beats the category; `#` is the count).
+     *  - The value (or fallback) is a message in Shipeasy's ICU subset —
+     *    `{{var}}` / `{var}`, `{n, number}`, `{d, date}` / `{d, time}`,
+     *    `plural` (with `offset:k`, `=N`), `selectordinal`, `select` — rendered
+     *    by {@see I18n\Message} exactly as sdk-ts's `i18n.t()` renders it.
      *
      * An array in the $fallback position is taken as the variables (Ruby's
      * trick), so `t('k', ['count' => 2])` reads naturally; explicit $variables
@@ -1132,10 +1134,7 @@ class Engine
                 }
             }
             $value ??= $fallback ?? $key;
-            foreach ($variables as $name => $v) {
-                $value = str_replace('{{' . $name . '}}', self::i18nVarString($v), $value);
-            }
-            return I18n\Plurals::format($value, $variables, $locale);
+            return I18n\Message::format((string) $value, $variables, $locale);
         } catch (\Throwable $e) {
             Logger::warn("t('$key'): rendered the key — " . $e->getMessage());
             return $key;
@@ -1283,19 +1282,6 @@ class Engine
     private function rendersKeysOnly(): bool
     {
         return $this->renderKeysOnly ?? Env::isTestEnv();
-    }
-
-    /** `{{var}}` rendering of one variable value. */
-    private static function i18nVarString(mixed $v): string
-    {
-        if (is_string($v)) return $v;
-        if (is_bool($v)) return $v ? 'true' : 'false';
-        if (is_float($v)) return I18n\Plurals::fmtNum($v);
-        if (is_scalar($v)) return (string) $v;
-        if ($v instanceof \Stringable) return (string) $v;
-        if ($v === null) return '';
-        $json = json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        return is_string($json) ? $json : '';
     }
 
     /**

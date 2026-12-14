@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.30.0 — 2026-12-13
+
+### ICU messages in `t()`: select, selectordinal, number and date
+
+`Shipeasy\t()` now renders values and fallbacks with the ICU MessageFormat subset
+every Shipeasy renderer shares (sdk-ts 9.8.0 `i18n.t()`, the CDN loader's
+`window.i18n.t`), with the same output — checked by the cross-renderer golden
+vectors, vendored byte-for-byte as `tests/fixtures/i18n-message-vectors.json`
+(all 64 pass with ext-intl).
+
+- New argument types: `{name}`, `{n, number}` (styles `integer`, `percent`),
+  `{d, date}` / `{d, time}` (styles `short`, `medium`, `long`, `full`; a
+  `DateTimeInterface`, epoch milliseconds or an ISO-8601 string),
+  `{n, selectordinal, …}` and `{g, select, …}`. `plural` gains `offset:k` (exact
+  `=N` on the raw value, category on value minus offset).
+- `#` is now the number formatted in the locale (`1,200`, `1.200` in de); a
+  `select` inside a plural keeps the plural's `#`. Numeric strings count as
+  numbers in `plural` / `number`.
+- CLDR ordinal rules join the built-in cardinal table
+  (`Plurals::category($locale, $n, 'ordinal')`) for every language it covers.
+- One code path: `Shipeasy\I18n\Message` replaces the old `{{var}}` replace loop
+  and `Plurals::format()` (removed; it was `@internal`).
+- Behaviour changes: a `null` variable now leaves `{{name}}` verbatim (it used to
+  render as an empty string, unlike every other renderer), and a variable value
+  is never parsed as a message (a value containing `{n, plural, …}` used to be
+  expanded).
+- `I18n\Formatter` numbers round half away from zero, as `Intl.NumberFormat`
+  does (ICU's default half-even rendered `2.5` with no decimals as `2`).
+
 ## 0.29.0 — 2026-12-12
 
 ### Server-side i18n: `t()`, locale formatters, inlined strings + head tags

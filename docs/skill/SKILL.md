@@ -182,7 +182,11 @@ configs. Reference: <https://shipeasy-ai.github.io/sdk-php/pages/openfeature.md>
 
 Server-side: translate with `t($key, $fallback, $variables, $profile)` (plurals
 via a numeric `count`; missing ⇒ the fallback, else the key; never throws; an
-array as 2nd arg is the variables), format in the profile's locale with `i18nFormat()`, and emit
+array as 2nd arg is the variables). Values/fallbacks are ICU-subset messages,
+rendered exactly like the browser SDK: `{{var}}`/`{var}`, `{n, number[, integer|percent]}`,
+`{d, date|time[, short|medium|long|full]}` (DateTimeInterface, epoch **ms**, ISO string),
+`{n, plural, [offset:k] =0 {…} one {# …} other {…}}`, `{n, selectordinal, …}`,
+`{g, select, … other {…}}`; anything missing/unparseable stays verbatim. Format in the profile's locale with `i18nFormat()`, and emit
 the head tags — inlined strings + loader (public client key), both for the same
 profile. The **browser** client SDK's `t()` handles client-rendered markup.
 
@@ -196,6 +200,7 @@ use function Shipeasy\t;
 echo t('cart.items', ['count' => 3]);                // cart.items.one/.few/.many/.other, {{count}}
 echo t('email.subject', 'Welcome, {{name}}', ['name' => $n]); // fallback for a missing key
 echo t('greeting', ['name' => $n], profile: 'ru:prod'); // per-call profile
+echo t('reply', '{g, select, female {She} other {They}} replied', ['g' => $g]); // ICU select
 echo i18nFormat()->currency(10, 'EUR');         // also date/time/number/list/relative
 
 // Every argument is optional — clientKey / profile / projectId / cdnBaseUrl all
