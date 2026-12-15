@@ -63,6 +63,10 @@ final class AdminClientTest extends TestCase
 
         $scoped = new AdminClient('sdk_admin_test', null, 'https://shipeasy.ai', 'sdk_client_test');
         $this->assertSame('sdk_client_test', $scoped->configuration()->getApiKey('clientSdkKey'));
+        // The generated ops api reads it under the header name — without this
+        // the public intake went out with no X-SDK-Key at all.
+        $this->assertSame('sdk_client_test', $scoped->configuration()->getApiKeyWithPrefix('X-SDK-Key'));
+        $this->assertNull($plain->configuration()->getApiKeyWithPrefix('X-SDK-Key'));
     }
 
     public function testPublicTicketCarriesTagNames(): void

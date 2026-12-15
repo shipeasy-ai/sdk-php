@@ -79,7 +79,11 @@ final class AdminClient
             ->setAccessToken($apiKey)
             ->setHost($host);
         if ($clientKey !== null && $clientKey !== '') {
+            // The generated ops api reads the key under its header name
+            // (`X-SDK-Key`); `clientSdkKey` is the spec's scheme name, kept for
+            // callers that read it back.
             $this->config->setApiKey('clientSdkKey', $clientKey);
+            $this->config->setApiKey('X-SDK-Key', $clientKey);
         }
 
         $headers = [];
