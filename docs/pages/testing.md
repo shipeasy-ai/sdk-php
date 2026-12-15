@@ -99,6 +99,12 @@ Under `configureForTesting()` there is no blob beneath, so `clearOverrides()`
 reverts everything to empty-blob defaults. (`getFlagDetail()` reports
 `FlagDetail::OVERRIDE` for an overridden value.)
 
+`configureForTesting()` and `configureForOffline()` start every module unless you
+pass `modules` (see [Modules](modules.md)). The override helpers need their
+module — `overrideFlag()` / `overrideConfig()` the flags module,
+`overrideExperiment()` the experiments module — and throw `LogicException`
+without it, so a forgotten module fails the test instead of being ignored.
+
 ## Offline snapshots — `configureForOffline()`
 
 For air-gapped / reproducible CI you can evaluate the **real** rules against a

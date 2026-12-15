@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.31.0 — 2026-12-15
+
+### Modular SDK — load only what you use
+
+The SDK is now a core plus six modules — flags (flags, configs, kill switches),
+experiments, events (`track`), errors (`see()`), i18n and bug reports — each in
+its own namespace with a module class you list in the one `configure()` call:
+
+```php
+Shipeasy\configure($key, null, ['modules' => [
+    Shipeasy\Flags\FlagsModule::class,
+    Shipeasy\Errors\ErrorsModule::class,
+]]);
+```
+
+- **No `modules` option ⇒ every module**, so existing integrations are unchanged.
+  Entries are module classes or names (`'flags'`); an unknown entry is dropped
+  with a warning. `configureForTesting()` / `configureForOffline()` take the same
+  option (default: every module); the Laravel config gains `modules` (default
+  `null`).
+- Only configured modules fetch and load code: errors-, events-, i18n- or
+  bug-reports-only makes no `/sdk/flags` or `/sdk/experiments` request, flags
+  fetches `/sdk/flags` only, experiments fetches both (targeting and holdout
+  gates share the rules evaluator — never the flags API). Composer autoloads
+  lazily, and `tests/ModuleIsolationTest.php` proves it in a fresh PHP process
+  per module.
+- A read into a module you did not configure never throws: it logs one warning
+  per (module, API) naming the class to add and returns the not-ready default
+  (`getFlag` → `$default`, `universe()->assign()` → not enrolled, `t()` → the
+  key, `see()` → an inert chain, tags → `''`). `overrideFlag()` /
+  `overrideConfig()` / `overrideExperiment()` throw `LogicException` without
+  their module — an ignored override would hide a broken test.
+- **New: bug and feature intake** — `Shipeasy\createBug([...])` /
+  `Shipeasy\createFeatureRequest([...])` (the bug_reports module) file onto the
+  ops queue with the configured `clientKey`, through the Admin client's public
+  intake. Needs `guzzlehttp/guzzle` (still a `suggest`), loaded on the first call.
+- `see()` / `seeViolation()` (package functions and `Engine`) are now typed
+  `Shipeasy\SeeChainInterface`; the errors module still returns `SeeChain`, and
+  before `configure()` or without the errors module they return the new
+  `Shipeasy\NullSeeChain` (previously an inert `SeeChain`).
+- Fix: `Admin\AdminClient` sent no `X-SDK-Key` on the public intake — the client
+  key was stored under the scheme name `clientSdkKey`, but the generated api
+  reads it under `X-SDK-Key`. Both are set now.
+- Internals: the 1,600-line `Engine` is split along module lines — feature logic
+  moved to `Flags\FlagsModule`, `Experiments\ExperimentsModule`,
+  `Events\EventsModule`, `Errors\ErrorsModule`, `I18n\I18nModule` and
+  `BugReports\BugReportsModule`, with the shared blobs in `Rules\Rules`. Every
+  public `Engine` method keeps its signature (the constructor and `forTesting` /
+  `fromFile` / `fromSnapshot` gain a trailing optional `$modules`); the
+  `postNonBlocking` / `fetchI18nStrings` test seams stay, and `httpGet` is now
+  protected too.
+
 ## 0.30.0 — 2026-12-13
 
 ### ICU messages in `t()`: select, selectordinal, number and date

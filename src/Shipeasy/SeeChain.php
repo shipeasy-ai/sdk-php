@@ -25,7 +25,7 @@ namespace Shipeasy;
  * context from anywhere in a request without threading it into the catch, use
  * the ambient buffer via Shipeasy\addExtras() (see {@see SeeContext}).
  */
-final class SeeChain
+final class SeeChain implements SeeChainInterface
 {
     private mixed $problem;
     /** @var callable */

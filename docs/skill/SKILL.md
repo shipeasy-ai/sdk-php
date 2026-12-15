@@ -1,6 +1,6 @@
 ---
 name: shipeasy-php
-description: Use Shipeasy (feature flags, configs, kill switches, A/B experiments, i18n) from PHP. Covers configure() + Client($user), getFlag/getConfig/getKillswitch, universe()->assign(), track, testing, OpenFeature.
+description: Use Shipeasy (feature flags, configs, kill switches, A/B experiments, i18n) from PHP. Covers configure() + Client($user), getFlag/getConfig/getKillswitch, universe()->assign(), track, see(), bug intake, the modules option (load only what you use), testing, OpenFeature.
 ---
 
 # Shipeasy PHP SDK
@@ -43,6 +43,27 @@ $d       = $c->getFlagDetail('new_checkout');           // $d->value, $d->reason
 
 `configure()` is first-config-wins and fetches once per request (PHP has no
 background poll). `new Client($user)` throws if called before `configure()`.
+
+**Modular — load only what you use.** Core + six modules; list them in the one
+`configure()` call (leave `modules` out ⇒ every module, the old behaviour):
+
+```php
+configure(getenv('SHIPEASY_SERVER_KEY'), null, ['modules' => [
+    \Shipeasy\Flags\FlagsModule::class,              // getFlag/getConfig/getKillswitch — fetches /sdk/flags
+    \Shipeasy\Errors\ErrorsModule::class,            // see()/seeViolation()
+    // \Shipeasy\Experiments\ExperimentsModule::class — universe()->assign() (fetches both blobs)
+    // \Shipeasy\Events\EventsModule::class          — track()
+    // \Shipeasy\I18n\I18nModule::class              — t(), i18nFormat(), i18n tags
+    // \Shipeasy\BugReports\BugReportsModule::class  — createBug()/createFeatureRequest() (needs guzzle)
+]]);
+```
+
+Only listed modules fetch and load code. A read into an unlisted module never
+throws: it warns once naming the class to add and returns its default
+(`getFlag` → `$default`, `see()` → inert chain, `t()` → key). `overrideFlag()` /
+`overrideExperiment()` throw without their module. In Laravel set `modules` in
+`config/shipeasy.php`. Reference:
+<https://shipeasy-ai.github.io/sdk-php/pages/modules.md>
 
 **Quiet outside production.** All egress (fetch, `track`, exposures, `see()`,
 telemetry) **defaults ON in production and OFF everywhere else**, decided from
@@ -162,6 +183,9 @@ clearOverrides();                    // drop every override (incl. the seed)
 // Offline: evaluate the REAL rules from a snapshot or JSON file, no network.
 configureForOffline(['path' => 'shipeasy-snapshot.json']);
 ```
+
+Both start every module unless you pass `modules`; an override whose module is
+not configured throws `LogicException`.
 
 Reference: <https://shipeasy-ai.github.io/sdk-php/pages/testing.md>
 

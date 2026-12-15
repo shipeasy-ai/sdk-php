@@ -21,12 +21,13 @@ $ROOT = dirname(__DIR__);
 $DOCS = $ROOT . '/docs';
 
 $pageOrder = [
-    'overview', 'installation', 'configuration', 'flags', 'configs',
+    'overview', 'installation', 'configuration', 'modules', 'flags', 'configs',
     'killswitches', 'experiments', 'i18n', 'error-reporting', 'testing',
     'openfeature', 'advanced', 'admin-api',
 ];
 $pageTitle = [
     'overview' => 'Overview', 'installation' => 'Installation', 'configuration' => 'Configuration',
+    'modules' => 'Modules',
     'flags' => 'Feature flags', 'configs' => 'Dynamic configs', 'killswitches' => 'Kill switches',
     'experiments' => 'Experiments', 'i18n' => 'Internationalization', 'error-reporting' => 'Error reporting',
     'testing' => 'Testing', 'openfeature' => 'OpenFeature', 'advanced' => 'Advanced',
@@ -36,6 +37,7 @@ $pageBlurb = [
     'overview' => 'The `configure()` + `new Client($user)` model.',
     'installation' => 'Install, frameworks (Laravel / Symfony / WordPress), `configure()` wiring.',
     'configuration' => 'Keys, `attributes`, fetch-once-per-request, every option.',
+    'modules' => 'Load only what you use: the `modules` option, per-module classes, defaults.',
     'flags' => '`getFlag`, `getFlagDetail`, defaults.',
     'configs' => '`getConfig`, typed decode, defaults.',
     'killswitches' => '`getKillswitch`, named switches.',

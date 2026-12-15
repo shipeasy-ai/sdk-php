@@ -59,6 +59,12 @@ all backed by the same configured SDK, so you never construct anything heavy:
 - `Shipeasy\bootstrapScriptTag()` / `i18nScriptTag()` / `devtoolsScriptTag()` — SSR script tags (every argument optional; defaults from `configure()`).
 - `Shipeasy\t()` / `i18nLocale()` / `i18nFormat()` / `i18nHeadTags()` / `i18nInlineData()` — server-side i18n (translate, locale, formatters, head tags).
 - `Shipeasy\onChange()` — change listener (long-running runtimes only).
+- `Shipeasy\createBug()` / `createFeatureRequest()` — public bug / feature intake (client key).
+
+The SDK is **modular**: a core plus six modules (flags, experiments, events,
+errors, i18n, bug reports). Pass `'modules' => [...]` to `configure()` to load
+and fetch only what you use; leave it out and everything starts. See
+[Modules](modules.md).
 
 ## Pages
 

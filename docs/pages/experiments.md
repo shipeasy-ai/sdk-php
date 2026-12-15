@@ -7,6 +7,10 @@ side-effect free. The exposure is logged **on read**: the first time you read a
 param via `assign()->get($field, $fallback)`. You record a conversion with
 `track()` — both on the **same** bound `Client`.
 
+Modules: `Shipeasy\Experiments\ExperimentsModule` for `assign()` and
+`Shipeasy\Events\EventsModule` for `track()` (both on by default) — see
+[Modules](modules.md).
+
 ## Read an experiment
 
 Ask the **universe**, not the experiment: the unit lands in ≤1 experiment in it.

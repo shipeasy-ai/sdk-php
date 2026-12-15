@@ -9,6 +9,9 @@ Shipeasy as fire-and-forget telemetry, while you keep your normal control flow.
 warning and returns a no-op chain. Assumes `Shipeasy\configure()` ran at startup
 — see [Installation](installation.md).
 
+Module: `Shipeasy\Errors\ErrorsModule` (on by default). Without it, `see()` warns
+once and returns an inert chain — see [Modules](modules.md).
+
 ## Report a caught throwable
 
 ```php

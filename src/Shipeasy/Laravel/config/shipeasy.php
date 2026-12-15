@@ -145,6 +145,27 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Modules
+    |--------------------------------------------------------------------------
+    |
+    | The SDK modules to start, passed to configure() as the `modules` option.
+    | Leave null to start every module (flags, experiments, events, errors,
+    | i18n, bug reports). List module classes to load and fetch only what you
+    | use — e.g. flags + error reporting:
+    |
+    |     'modules' => [
+    |         \Shipeasy\Flags\FlagsModule::class,
+    |         \Shipeasy\Errors\ErrorsModule::class,
+    |     ],
+    |
+    | A call into a module you left out logs one warning and returns its
+    | default. Note the Blade directives: @shipeasyI18n needs the i18n module.
+    |
+    */
+    'modules' => null,
+
+    /*
+    |--------------------------------------------------------------------------
     | Internal error reporting
     |--------------------------------------------------------------------------
     |

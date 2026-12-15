@@ -91,6 +91,12 @@ class ShipeasyServiceProvider extends ServiceProvider
             $opts['isNetworkEnabled'] = (bool) $networkEnabled;
         }
 
+        // The modules to start; null/absent ⇒ every module.
+        $modules = $this->config('shipeasy.modules');
+        if (is_array($modules)) {
+            $opts['modules'] = $modules;
+        }
+
         \Shipeasy\configure($key, $transform, $opts);
     }
 

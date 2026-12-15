@@ -5,10 +5,16 @@ declare(strict_types=1);
 namespace Shipeasy;
 
 /**
- * The heavyweight Shipeasy engine: owns the API key, HTTP/blob cache, fetch,
- * overrides, track() and the see()/default-engine wiring. Construct it directly
- * for full control, or use the {@see configure()} + {@see Client} front door for
- * the ergonomic, user-bound flow.
+ * The SDK core: owns the API key, base URLs, env, the network gate, logging,
+ * telemetry, internal error reporting, identity (the attributes transform and
+ * the anonymous id), the HTTP + `/collect` transport, the module registry and
+ * the lifecycle (fetch / refresh / change listeners). It holds no feature
+ * logic: every feature method delegates by name to the configured module
+ * ({@see Modules}) and, when that module is not configured, warns once and
+ * returns the same default as a client that has not fetched yet.
+ *
+ * Users never construct this — {@see configure()} + {@see Client} is the
+ * documented surface. It stays public for advanced/back-compat use.
  *
  * (Renamed from `Client` in 0.8.0 — `Client` is now the lightweight,
  * user-bound handle built via `new Client($user)`.)
@@ -25,17 +31,13 @@ class Engine
      * This is the single runtime source of truth — keep it in sync with the
      * `version` field in composer.json (composer exposes no runtime constant).
      */
-    public const VERSION = '0.30.0';
+    public const VERSION = '0.31.0';
 
     private string $apiKey;
     private string $baseUrl;
     private string $env;
     /** SDK diagnostic log level (silent<error<warn<info<debug). Default 'warn'. */
     private string $logLevel;
-    private ?array $flagsBlob = null;
-    private ?array $expsBlob = null;
-    private ?string $flagsEtag = null;
-    private ?string $expsEtag = null;
     private bool $initialized = false;
     private bool $localMode = false;
     /**
@@ -53,112 +55,67 @@ class Engine
 
     /**
      * Attribute names usable for targeting but never persisted in analytics
-     * (LD/Statsig `privateAttributes`). The server evaluates locally, so these
-     * never leave for evaluation at all; the only egress is /collect, and the
-     * listed keys are stripped from every outbound track() payload.
+     * (LD/Statsig `privateAttributes`). Stripped from every outbound /collect
+     * payload (track properties, see() extras).
      *
      * @var array<int, string>
      */
     private array $privateAttributes = [];
 
-    /** Optional sticky-bucketing store; absent ⇒ deterministic eval. */
+    /** Optional sticky-bucketing store (used by the experiments module). */
     private ?StickyBucketStore $stickyStore = null;
-
-    /** @var array<string, bool> */
-    private array $flagOverrides = [];
-    /** @var array<string, mixed> */
-    private array $configOverrides = [];
-    /** @var array<string, array{group: string, params: mixed}> */
-    private array $experimentOverrides = [];
 
     /** @var array<int, callable> change listeners, keyed by registration id */
     private array $changeListeners = [];
     private int $nextListenerId = 0;
 
     /**
-     * SSR tag defaults, set from the configure() options. The tag helpers
-     * (i18n / bootstrap / devtools) take every argument from here unless the
-     * callsite passes one, so a template calls i18nScriptTag() instead of
-     * repeating configuration. $clientKey is the PUBLIC client key — never the
-     * server key, which must not reach a browser.
+     * configure() options the SSR tag helpers and modules read at use time:
+     * `clientKey` (the PUBLIC client key — never the server key), `profile`,
+     * `projectId`, `cdnBaseUrl`, `i18nCacheTtl`, `renderKeysOnly`.
+     *
+     * @var array<string, mixed>
      */
-    private ?string $clientKey = null;
-    private ?string $profile = null;
-    private ?string $projectId = null;
-    private ?string $cdnBaseUrl = null;
+    private array $options = [];
 
     /** @var array<string, bool> missing-setting warnings already logged */
     private array $warnedTagSettings = [];
 
     /**
-     * Seconds a fetched i18n strings blob is reused before t() / i18nLocale() /
-     * i18nInlineData() fetch it again (configure() option `i18nCacheTtl`).
-     * Under PHP-FPM the cache dies with the request anyway, so this only bounds
-     * staleness in long-running runtimes (Swoole / RoadRunner / Octane).
-     */
-    private int $i18nCacheTtl = 60;
-
-    /**
-     * configure() option `renderKeysOnly`: t() returns the KEY verbatim so tests
-     * and snapshots assert stable data. null ⇒ on when the process env is a test
-     * env ({@see Env::isTestEnv()}), as in sdk-ruby / sdk-ts.
-     */
-    private ?bool $renderKeysOnly = null;
-
-    /**
-     * In-process i18n strings cache, keyed `sdkKey|profile`.
+     * The configured modules, name => instance, in canonical order. Typed
+     * loosely on purpose: core names no module class.
      *
-     * @var array<string, array{blob: array<string, mixed>|null, expires: float}>
+     * @var array<string, object>
      */
-    private array $i18nCache = [];
+    private array $modules = [];
+
+    /** Shared rules data for flags + experiments ({@see Rules\Rules}); null until one asks. */
+    private ?object $rules = null;
+
+    /** @var array<string, string> last ETag per fetched path */
+    private array $etags = [];
 
     /**
-     * Per-process exposure dedup set (bounded; cleared at ~5000 entries). Keyed
-     * `uid:experiment:group` so repeated assign() calls in one request/worker
-     * emit one exposure. See {@see postExposure()}.
-     *
-     * @var array<string, bool>
-     */
-    private array $exposureSeen = [];
-
-    /** Per-process spam guard for see() reports. */
-    private SeeLimiter $seeLimiter;
-
-    /**
-     * Default engine backing the package-level Shipeasy\see()/seeViolation()/
-     * controlFlowException() functions AND the user-bound {@see Client}. Last
-     * constructed (or first {@see configure()}'d) wins — the server-SDK analog
-     * of TS's shipeasy({key}) configure call.
+     * Default engine backing the package-level functions AND the user-bound
+     * {@see Client}. Last constructed (or first {@see configure()}'d) wins.
      */
     private static ?Engine $default = null;
 
     /**
      * @param array<int, string> $privateAttributes Attribute names stripped from
-     *        every outbound track() payload (LD/Statsig private attributes).
-     * @param StickyBucketStore|null $stickyStore Sticky-bucketing store; when
-     *        supplied, `universe()->assign()` locks a unit to its first-assigned
-     *        variant (changing allocation %/weights won't re-bucket an enrolled
-     *        unit — changing the experiment salt is the reshuffle lever). Absent
-     *        ⇒ deterministic (fully backward compatible).
-     * @param string|null $logLevel SDK diagnostic verbosity — one of 'silent',
-     *        'error', 'warn', 'info', 'debug' (ordering silent<error<warn<info<
-     *        debug; a message at level L is emitted iff configured >= L). null or
-     *        an unknown value ⇒ 'warn'. Sets the process-wide {@see Logger} level.
+     *        every outbound /collect payload (LD/Statsig private attributes).
+     * @param StickyBucketStore|null $stickyStore Sticky-bucketing store for the
+     *        experiments module; absent ⇒ deterministic.
+     * @param string|null $logLevel 'silent'|'error'|'warn'|'info'|'debug'; null or
+     *        unknown ⇒ 'warn'. Sets the process-wide {@see Logger} level.
      * @param bool $disableInternalErrorReporting Opt out of the internal
-     *        self-monitoring channel that ships SDK-internal errors (the ones a
-     *        fail-safe read swallows) to Shipeasy's OWN project — distinct from
-     *        the customer-facing see() path. Default ON; forced OFF in
-     *        local/test mode. See {@see InternalReport}.
-     * @param bool|null $disableTelemetry Opt out of the per-evaluation usage
-     *        telemetry beacon. null ⇒ environment-derived DEFAULT (on in
-     *        production, off everywhere else). Pass true/false to force it.
-     * @param bool|null $isNetworkEnabled Master switch for ALL outbound requests
-     *        (blob fetch, track, exposure, see(), internal reporting AND
-     *        telemetry). null ⇒ environment-derived DEFAULT: ON in production,
-     *        OFF everywhere else (see {@see Env::isProductionEnv()}), so a
-     *        local/dev/CI run never phones home unless it opts in. Pass true/false
-     *        to force it. When off the engine is fully offline: reads return
-     *        in-code defaults / overrides and nothing is sent.
+     *        self-monitoring channel ({@see InternalReport}).
+     * @param bool|null $disableTelemetry null ⇒ on in production, off elsewhere.
+     * @param bool|null $isNetworkEnabled Master switch for ALL outbound requests.
+     *        null ⇒ on in production, off elsewhere ({@see Env::isProductionEnv()}).
+     * @param array<int, string>|null $modules The modules to start — module class
+     *        names (`Flags\FlagsModule::class`) or names (`'flags'`). null ⇒ every
+     *        module. See {@see Modules}.
      */
     public function __construct(
         string $apiKey,
@@ -170,28 +127,20 @@ class Engine
         ?StickyBucketStore $stickyStore = null,
         ?string $logLevel = null,
         bool $disableInternalErrorReporting = false,
-        ?bool $isNetworkEnabled = null
+        ?bool $isNetworkEnabled = null,
+        ?array $modules = null
     ) {
         $this->apiKey = $apiKey;
         $this->baseUrl = rtrim($baseUrl ?? self::DEFAULT_BASE_URL, '/');
         $this->env = $env;
         $this->privateAttributes = array_values($privateAttributes);
         $this->stickyStore = $stickyStore;
-        // Diagnostic log level. Default 'warn'; drive the leveled Logger from it.
         $this->logLevel = $logLevel ?? 'warn';
         Logger::setLevel($this->logLevel);
-        // Environment-derived egress defaults. ON in production, OFF everywhere
-        // else — so an app embedding the SDK is quiet on a dev machine / CI
-        // unless it opts in. An explicit $isNetworkEnabled / $disableTelemetry
-        // always wins. See Env::isProductionEnv().
+        // Environment-derived egress defaults: ON in production, OFF everywhere
+        // else. An explicit $isNetworkEnabled / $disableTelemetry always wins.
         $prod = Env::isProductionEnv($env);
-        // Master network gate. Explicit $isNetworkEnabled wins; else default to
-        // prod-on. localMode (set post-construction by forTesting/fromSnapshot)
-        // forces offline regardless.
         $this->offline = !($isNetworkEnabled ?? $prod);
-        // Per-evaluation usage telemetry. Honour an explicit disableTelemetry;
-        // else default to prod-on (off outside production). Forced off whenever
-        // the master network gate is off.
         $telemetryDisabled = $this->offline || ($disableTelemetry ?? !$prod);
         $this->telemetry = new Telemetry(
             $telemetryUrl ?? Telemetry::DEFAULT_TELEMETRY_URL,
@@ -200,44 +149,31 @@ class Engine
             $env,
             $telemetryDisabled
         );
-        $this->seeLimiter = new SeeLimiter();
-        // Register as the default engine backing the package-level see() funcs
-        // and the user-bound Client (last constructed wins — the server-SDK
-        // analog of TS's shipeasy({key})). configure() uses setDefaultIfAbsent()
-        // for first-config-wins idempotency instead.
+        // Last constructed wins; configure() uses setDefaultIfAbsent() instead.
         self::setDefault($this);
-        // Wire the internal self-monitoring channel (SDK bugs shipped to
-        // Shipeasy's OWN project, not the consumer's). ON by default; the caller
-        // can opt out; forced OFF in local/test mode (see forTesting() /
-        // fromSnapshot(), which set localMode after construction) and whenever
-        // the master network gate is off.
+        // Internal self-monitoring channel: ON by default, forced OFF in
+        // local/test mode and whenever the master network gate is off.
         InternalReport::setContext('server', self::VERSION, !$disableInternalErrorReporting && !$this->offline);
-        // When the master network gate is off (but not test/snapshot mode), seed
-        // empty blobs and mark initialized so getters read from overrides / code
-        // defaults instead of returning CLIENT_NOT_READY. init()/refresh() and
-        // every egress path are no-ops. Mirrors the TS SDK's offline seeding.
+        // Network gate off (but not test/snapshot mode): mark initialized so
+        // reads answer from overrides / code defaults instead of
+        // CLIENT_NOT_READY. init()/refresh() and every egress path are no-ops.
         if ($this->offline) {
-            $this->flagsBlob ??= ['gates' => [], 'configs' => [], 'killswitches' => []];
-            $this->expsBlob ??= ['experiments' => [], 'universes' => []];
             $this->initialized = true;
+        }
+        foreach (Modules::resolve($modules) as $name => $class) {
+            $this->modules[$name] = new $class($this);
         }
     }
 
-    /**
-     * Register the engine backing the package-level Shipeasy\see() functions and
-     * the user-bound {@see Client}. Called automatically from the constructor
-     * (last wins); also callable explicitly. Mirrors the Python
-     * set_default_client / TS shipeasy({key}).
-     */
+    // ---- default engine + configure --------------------------------------
+
+    /** Register the engine backing the package-level functions and {@see Client}. */
     public static function setDefault(Engine $engine): void
     {
         self::$default = $engine;
     }
 
-    /**
-     * Register $engine as the default ONLY if none is set yet (first wins).
-     * Used by {@see configure()} for its first-config-wins idempotency.
-     */
+    /** Register $engine as the default ONLY if none is set yet (first wins). */
     public static function setDefaultIfAbsent(Engine $engine): void
     {
         if (self::$default === null) {
@@ -253,26 +189,18 @@ class Engine
 
     /**
      * Process-wide configure: build (first-config-wins) the single global
-     * {@see Engine} from $apiKey + engine options, store the optional
-     * $attributes transform used by every {@see Client}, and fire the one-shot
-     * fetch (initOnce) fire-and-forget so `new Client($user)->getFlag(...)`
-     * resolves against real rules without an explicit init call.
+     * engine, store the optional $attributes transform used by every
+     * {@see Client}, and fire the one-shot fetch for the configured modules.
      *
-     * Long-running runtimes may instead keep the returned Engine and call its
-     * init()/refresh() on a schedule.
-     *
-     * @param string $apiKey The Shipeasy **server** key.
-     * @param callable|null $attributes Transform from the customer's own user
-     *        object to the Shipeasy attribute map (`['user_id' => ..., ...]`).
-     *        Default = identity (the user object IS the attribute map).
-     * @param array<string, mixed> $opts Extra Engine options: baseUrl, env,
+     * @param array<string, mixed> $opts Engine options: baseUrl, env,
      *        disableTelemetry, telemetryUrl, privateAttributes, stickyStore,
-     *        logLevel, disableInternalErrorReporting.
+     *        logLevel, disableInternalErrorReporting, isNetworkEnabled,
+     *        devOverrides, modules, plus the tag/i18n options.
      */
     public static function configure(string $apiKey, ?callable $attributes = null, array $opts = []): Engine
     {
-        // First-config-wins: if an engine was already configured, reuse it and
-        // only (re)set the attributes transform when one was supplied.
+        // First-config-wins: reuse the configured engine and only (re)set the
+        // attributes transform when one was supplied.
         $existing = self::getDefault();
         if ($existing !== null) {
             if ($attributes !== null) {
@@ -285,8 +213,6 @@ class Engine
             $apiKey,
             $opts['baseUrl'] ?? null,
             $opts['env'] ?? 'prod',
-            // Leave null when the caller didn't pass it so the environment-derived
-            // default applies (on in prod, off elsewhere). An explicit value wins.
             isset($opts['disableTelemetry']) ? (bool) $opts['disableTelemetry'] : null,
             $opts['telemetryUrl'] ?? null,
             $opts['privateAttributes'] ?? [],
@@ -294,9 +220,8 @@ class Engine
             $opts['logLevel'] ?? null,
             (bool) ($opts['disableInternalErrorReporting'] ?? false),
             isset($opts['isNetworkEnabled']) ? (bool) $opts['isNetworkEnabled'] : null,
+            self::modulesOption($opts),
         );
-        // SSR tag defaults (clientKey / profile / projectId / cdnBaseUrl) so the
-        // tag helpers can be called with no arguments.
         $engine->applyTagOptions($opts);
         $engine->setDevOverrides((bool) ($opts['devOverrides'] ?? false));
         self::setDefaultIfAbsent($engine);
@@ -307,7 +232,6 @@ class Engine
         try {
             $engine->initOnce();
         } catch (\Throwable $e) {
-            // Evaluations will return defaults until a later init()/refresh().
             Logger::warn('configure(): initial fetch failed, reads return defaults until refresh — ' . $e->getMessage());
         }
 
@@ -315,12 +239,31 @@ class Engine
     }
 
     /**
+     * The `modules` option as a list, or null (every module). A non-array value
+     * is ignored with a warning — configure() never throws over it.
+     *
+     * @param array<string, mixed> $opts
+     * @return array<int, mixed>|null
+     */
+    private static function modulesOption(array $opts): ?array
+    {
+        $m = $opts['modules'] ?? null;
+        if ($m === null || is_array($m)) {
+            return $m === null ? null : array_values($m);
+        }
+        if (is_string($m)) {
+            return [$m];
+        }
+        Logger::warn("'modules' must be a list of module classes — ignored, starting every module");
+        return null;
+    }
+
+    /**
      * REPLACE the process-wide engine + attributes transform. Unlike
      * {@see configure()} (first-config-wins), the configureFor* siblings replace
      * so a test suite can reconfigure between cases.
      *
-     * @param array<string, mixed> $opts seeds: attributes, flags, configs,
-     *        experiments (see {@see configureForTesting()}).
+     * @param array<string, mixed> $opts seeds: attributes, flags, configs, experiments.
      */
     private static function installGlobal(Engine $engine, array $opts): Engine
     {
@@ -343,46 +286,42 @@ class Engine
     }
 
     /**
-     * Configure Shipeasy in **test mode** — a drop-in sibling of {@see configure()}
-     * with no network, ever (no api key needed). Seed the values your code under
-     * test should see, then read them through the ordinary `new Client($user)`:
-     *
-     * ```php
-     * Engine::configureForTesting(['flags' => ['new_checkout' => true]]);
-     * (new Client(['user_id' => 'u_1']))->getFlag('new_checkout'); // true
-     * ```
-     *
-     * Replaces any previously-configured engine. Seeds: `attributes` (transform),
-     * `flags` (`name => bool`), `configs` (`name => value`), `experiments`
-     * (`name => [group, params]`).
+     * Configure Shipeasy in **test mode** — no network, ever (no api key
+     * needed). Seeds: `attributes` (transform), `flags` (`name => bool`),
+     * `configs` (`name => value`), `experiments` (`name => [group, params]`).
+     * `modules` narrows the started modules (default: every module). Replaces
+     * any previously-configured engine.
      *
      * @param array<string, mixed> $opts
      */
     public static function configureForTesting(array $opts = []): self
     {
-        return self::installGlobal(self::forTesting($opts['stickyStore'] ?? null), $opts);
+        return self::installGlobal(
+            self::forTesting($opts['stickyStore'] ?? null, self::modulesOption($opts)),
+            $opts
+        );
     }
 
     /**
      * Configure Shipeasy **offline** — evaluate the REAL rules from an in-memory
-     * snapshot or a JSON file, with no network. Provide exactly one source:
-     * `path` (a JSON file `{"flags":...,"experiments":...}`) or `snapshot`
-     * (`['flags' => [...], 'experiments' => [...]]`). Optional `flags`/`configs`/
-     * `experiments` overrides layer on top. Replaces any previously-configured
-     * engine.
+     * `snapshot` or a JSON `path`, with no network. Optional `flags`/`configs`/
+     * `experiments` overrides layer on top; `modules` narrows the started
+     * modules. Replaces any previously-configured engine.
      *
      * @param array<string, mixed> $opts
      */
     public static function configureForOffline(array $opts = []): self
     {
+        $modules = self::modulesOption($opts);
         if (isset($opts['path'])) {
-            $engine = self::fromFile((string) $opts['path'], $opts['stickyStore'] ?? null);
+            $engine = self::fromFile((string) $opts['path'], $opts['stickyStore'] ?? null, $modules);
         } elseif (isset($opts['snapshot']) && is_array($opts['snapshot'])) {
             $snap = $opts['snapshot'];
             $engine = self::fromSnapshot(
                 is_array($snap['flags'] ?? null) ? $snap['flags'] : [],
                 is_array($snap['experiments'] ?? null) ? $snap['experiments'] : [],
                 $opts['stickyStore'] ?? null,
+                $modules,
             );
         } else {
             throw new \InvalidArgumentException(
@@ -422,23 +361,24 @@ class Engine
         return $mapped;
     }
 
-    /** @internal Reset global engine + transform. Test-only seam. */
+    /** @internal Reset global engine + transform + module warnings. Test-only seam. */
     public static function resetForTesting(): void
     {
         self::$default = null;
         self::$attributesTransform = null;
+        Modules::resetWarnings();
     }
 
     /**
-     * Build a no-network client for tests. Telemetry is disabled, no API key is
-     * required, the client is marked initialized so init()/initOnce() never
-     * fetch, and track() is a no-op. Seed evaluations with overrideFlag(),
-     * overrideConfig(), and overrideExperiment(). Mirrors the cross-SDK test
-     * utility contract (Statsig-style local overrides).
+     * Build a no-network engine for tests: telemetry off, no API key, marked
+     * initialized so it never fetches, track()/see() no-ops. Seed evaluations
+     * with overrideFlag(), overrideConfig() and overrideExperiment().
+     *
+     * @param array<int, string>|null $modules null ⇒ every module
      */
-    public static function forTesting(?StickyBucketStore $stickyStore = null): self
+    public static function forTesting(?StickyBucketStore $stickyStore = null, ?array $modules = null): self
     {
-        $c = new self('', null, 'prod', true, null, [], $stickyStore);
+        $c = new self('', null, 'prod', true, null, [], $stickyStore, null, false, null, $modules);
         $c->localMode = true;
         $c->initialized = true;
         // Test mode never sends events — keep the internal channel inert too.
@@ -447,14 +387,12 @@ class Engine
     }
 
     /**
-     * Build an offline client backed by a JSON snapshot file. The file holds
+     * Build an offline engine backed by a JSON snapshot file holding
      * `{ "flags": <body of /sdk/flags>, "experiments": <body of /sdk/experiments> }`.
-     * The returned client never touches the network: init()/initOnce()/track()
-     * are no-ops and telemetry is off, but evaluations run the real eval against
-     * the snapshot (overrides apply on top). Useful for edge/air-gapped hosts
-     * that ship a baked blob, or for reproducible CI.
+     *
+     * @param array<int, string>|null $modules null ⇒ every module
      */
-    public static function fromFile(string $path, ?StickyBucketStore $stickyStore = null): self
+    public static function fromFile(string $path, ?StickyBucketStore $stickyStore = null, ?array $modules = null): self
     {
         $raw = @file_get_contents($path);
         if ($raw === false) {
@@ -466,31 +404,143 @@ class Engine
         }
         $flags = is_array($data['flags'] ?? null) ? $data['flags'] : [];
         $experiments = is_array($data['experiments'] ?? null) ? $data['experiments'] : [];
-        return self::fromSnapshot($flags, $experiments, $stickyStore);
+        return self::fromSnapshot($flags, $experiments, $stickyStore, $modules);
     }
 
     /**
-     * Build an offline client from already-decoded blobs. $flags is the body of
-     * /sdk/flags (with `gates`/`configs`) and $experiments is the body of
-     * /sdk/experiments (with `experiments`/`universes`). No network, telemetry
+     * Build an offline engine from already-decoded blobs. No network, telemetry
      * off, marked initialized; evaluations run against the snapshot.
+     *
+     * @param array<int, string>|null $modules null ⇒ every module
      */
-    public static function fromSnapshot(array $flags, array $experiments, ?StickyBucketStore $stickyStore = null): self
-    {
-        $c = new self('', null, 'prod', true, null, [], $stickyStore);
+    public static function fromSnapshot(
+        array $flags,
+        array $experiments,
+        ?StickyBucketStore $stickyStore = null,
+        ?array $modules = null
+    ): self {
+        $c = new self('', null, 'prod', true, null, [], $stickyStore, null, false, null, $modules);
         $c->localMode = true;
         $c->initialized = true;
-        $c->flagsBlob = $flags;
-        $c->expsBlob = $experiments;
+        $c->rulesIfConfigured()?->applyData($flags, $experiments);
         // Offline/test mode never sends events — keep the internal channel inert.
         InternalReport::setContext('server', self::VERSION, false);
         return $c;
     }
 
+    // ---- module registry --------------------------------------------------
+
     /**
-     * PHP-FPM style: fetch once per request, no background timer. Long-running
-     * runtimes (Swoole, RoadRunner, CLI workers) should call this from a
-     * scheduled task instead — PHP has no thread-based polling primitive.
+     * The configured module's instance, or null when it is not configured.
+     *
+     * @internal
+     */
+    public function module(string $name): ?object
+    {
+        return $this->modules[$name] ?? null;
+    }
+
+    /** True when $name (one of {@see Modules::NAMES}) is configured. */
+    public function hasModule(string $name): bool
+    {
+        return isset($this->modules[$name]);
+    }
+
+    /**
+     * The configured module names, in canonical order.
+     *
+     * @return array<int, string>
+     */
+    public function moduleNames(): array
+    {
+        return array_keys($this->modules);
+    }
+
+    /** The module's instance, or null after ONE warning per (module, $api). */
+    private function need(string $name, string $api): ?object
+    {
+        $m = $this->modules[$name] ?? null;
+        if ($m === null) {
+            Modules::warnMissing($name, $api);
+        }
+        return $m;
+    }
+
+    /** The module's instance, or throw — for test helpers, which must fail loudly. */
+    private function needForHelper(string $name, string $api): object
+    {
+        return $this->modules[$name] ?? throw Modules::missingForHelper($name, $api);
+    }
+
+    /**
+     * The rules data shared by flags + experiments, created on first call.
+     * Only those two modules call it — no other path loads the rules code.
+     *
+     * @internal
+     */
+    public function rules(): Rules\Rules
+    {
+        /** @var Rules\Rules */
+        return $this->rules ??= new Rules\Rules($this);
+    }
+
+    /** The shared rules data when flags or experiments is configured, else null. */
+    private function rulesIfConfigured(): ?Rules\Rules
+    {
+        return $this->hasModule(Modules::FLAGS) || $this->hasModule(Modules::EXPERIMENTS)
+            ? $this->rules()
+            : null;
+    }
+
+    // ---- core state the modules read (@internal) --------------------------
+
+    /** @internal */
+    public function apiKey(): string
+    {
+        return $this->apiKey;
+    }
+
+    /** @internal */
+    public function env(): string
+    {
+        return $this->env;
+    }
+
+    /** @internal */
+    public function telemetry(): Telemetry
+    {
+        return $this->telemetry;
+    }
+
+    /** @internal True once the blobs were fetched (or test/offline mode). */
+    public function isInitialized(): bool
+    {
+        return $this->initialized;
+    }
+
+    /** @internal True when nothing may leave the process (test/snapshot mode or network off). */
+    public function isLocalOnly(): bool
+    {
+        return $this->localMode || $this->offline;
+    }
+
+    /** @internal */
+    public function stickyStore(): ?StickyBucketStore
+    {
+        return $this->stickyStore;
+    }
+
+    /** @internal A configure() option the modules read at use time. */
+    public function option(string $name): mixed
+    {
+        return $this->options[$name] ?? null;
+    }
+
+    // ---- lifecycle --------------------------------------------------------
+
+    /**
+     * PHP-FPM style: fetch once per request, no background timer. Fetches only
+     * what the configured modules need ({@see fetchPaths()}).
      */
     public function initOnce(): void
     {
@@ -506,93 +556,29 @@ class Engine
     public function destroy(): void { /* no-op */ }
 
     /**
-     * Force getFlag($name) to return $value, regardless of the fetched blob.
-     * Usable on any client; primarily for tests. Clear with clearOverrides().
-     */
-    public function overrideFlag(string $name, bool $value): void
-    {
-        $this->flagOverrides[$name] = $value;
-    }
-
-    /** Force getConfig($name) to return $value. */
-    public function overrideConfig(string $name, mixed $value): void
-    {
-        $this->configOverrides[$name] = $value;
-    }
-
-    /**
-     * Force the experiment $name to assign the given group + params. Surfaces
-     * through `universe($name)->assign()` when the experiment exists in the
-     * loaded blob (the override params are merged over the universe defaults).
-     */
-    public function overrideExperiment(string $name, string $group, mixed $params): void
-    {
-        $this->experimentOverrides[$name] = ['group' => $group, 'params' => $params];
-    }
-
-    /**
-     * The project's override verify key + key id from the last /sdk/flags
-     * response (`overrideKey`, `overrideKeyId`), or null when the platform did
-     * not serve them (overrides are then never trusted).
+     * The edge paths the configured modules need: `/sdk/flags` for flags or
+     * experiments (targeting / holdout gates), `/sdk/experiments` for
+     * experiments. Empty for errors / events / i18n / bug_reports alone.
      *
      * @internal
-     * @return array{0: string, 1: string}|null [encodedKey, keyId]
+     * @return array<int, string>
      */
-    public function overrideKeyInfo(): ?array
+    public function fetchPaths(): array
     {
-        $k = $this->flagsBlob['overrideKey'] ?? null;
-        $id = $this->flagsBlob['overrideKeyId'] ?? null;
-        return is_string($k) && $k !== '' && is_string($id) && $id !== '' ? [$k, $id] : null;
-    }
-
-    /** Opt in/out of the dev-only `se_ov_dev` cookie (`devOverrides` configure option). */
-    public function setDevOverrides(bool $on): void
-    {
-        $this->devOverrides = $on;
-        $this->devOverridesActive = null;
+        $paths = [];
+        if ($this->hasModule(Modules::FLAGS) || $this->hasModule(Modules::EXPERIMENTS)) {
+            $paths[] = '/sdk/flags';
+        }
+        if ($this->hasModule(Modules::EXPERIMENTS)) {
+            $paths[] = '/sdk/experiments';
+        }
+        return $paths;
     }
 
     /**
-     * True only when `devOverrides` is on AND the process is non-production
-     * (test/offline-snapshot mode counts as non-production). When on in a
-     * production process it is ignored with ONE warning.
-     *
-     * @internal
-     */
-    public function devOverridesActive(): bool
-    {
-        if ($this->devOverridesActive !== null) {
-            return $this->devOverridesActive;
-        }
-        if (!$this->devOverrides) {
-            return $this->devOverridesActive = false;
-        }
-        if (!$this->localMode && Env::isProductionEnv($this->env)) {
-            Logger::warn("devOverrides is enabled but this is a production process — ignoring the se_ov_dev cookie");
-            return $this->devOverridesActive = false;
-        }
-        return $this->devOverridesActive = true;
-    }
-
-    /** Drop all flag/config/experiment overrides. */
-    public function clearOverrides(): void
-    {
-        $this->flagOverrides = [];
-        $this->configOverrides = [];
-        $this->experimentOverrides = [];
-    }
-
-    /**
-     * Register a callback fired whenever the client refreshes its data with a
-     * NEW server response (a 200 from a subsequent initOnce()/refresh(), never a
-     * 304 and never in localMode). Returns an unsubscribe callable; call it to
-     * remove the listener.
-     *
-     * NOTE: PHP is request-scoped and this SDK runs no background poll thread,
-     * so under classic PHP-FPM the client is rebuilt per request and a listener
-     * will not fire on its own. Change listeners are mainly relevant to
-     * long-running runtimes (Swoole, RoadRunner, queue/CLI workers) that keep a
-     * client alive across requests and call refresh() on a schedule.
+     * Register a callback fired whenever the engine refreshes with a NEW server
+     * response (a 200, never a 304, never in localMode). Returns an unsubscribe
+     * callable. Relevant to long-running runtimes that call refresh().
      */
     public function onChange(callable $fn): callable
     {
@@ -603,11 +589,7 @@ class Engine
         };
     }
 
-    /**
-     * Re-fetch the blobs and fire change listeners if new data (a 200, not a
-     * 304) was applied. No-op in localMode. Long-running hosts call this on a
-     * schedule; PHP-FPM hosts typically just rely on per-request init().
-     */
+    /** Re-fetch and fire change listeners on new data. No-op in localMode. */
     public function refresh(): void
     {
         if ($this->localMode || $this->offline) return;
@@ -626,91 +608,159 @@ class Engine
         }
     }
 
+    private function fetchAll(): void
+    {
+        $fresh = [];
+        foreach ($this->fetchPaths() as $path) {
+            [$status, $headers, $body] = $this->httpGet($path, $this->etags[$path] ?? null);
+            if ($status === 200) {
+                if (!empty($headers['etag'])) $this->etags[$path] = $headers['etag'];
+                $decoded = json_decode($body, true);
+                $fresh[$path] = is_array($decoded) ? $decoded : null;
+            } elseif ($status !== 304) {
+                throw new \RuntimeException("$path: $status");
+            }
+        }
+        if ($fresh !== []) {
+            $this->applyData($fresh['/sdk/flags'] ?? null, $fresh['/sdk/experiments'] ?? null);
+        }
+    }
+
     /**
-     * Evaluate a flag, returning $default ONLY when the flag cannot be
-     * evaluated — i.e. the client is not initialized (CLIENT_NOT_READY) or the
-     * gate is not in the blob (FLAG_NOT_FOUND). A flag that evaluates to false
-     * (off/no-match) returns false, not the default.
+     * Install freshly-fetched blobs and notify change listeners. A null arg
+     * means "that blob was not refreshed" — keep the existing one.
+     *
+     * @internal Used by fetchAll() and tests.
      */
+    public function applyData(?array $flags, ?array $exps): void
+    {
+        $this->rulesIfConfigured()?->applyData($flags, $exps);
+        $this->fireChange();
+    }
+
+    // ---- overrides (test helpers: throw when the module is missing) -------
+
+    /** Force getFlag($name) to return $value. Throws without the flags module. */
+    public function overrideFlag(string $name, bool $value): void
+    {
+        /** @var Flags\FlagsModule $m */
+        $m = $this->needForHelper(Modules::FLAGS, 'overrideFlag');
+        $m->overrideFlag($name, $value);
+    }
+
+    /** Force getConfig($name) to return $value. Throws without the flags module. */
+    public function overrideConfig(string $name, mixed $value): void
+    {
+        /** @var Flags\FlagsModule $m */
+        $m = $this->needForHelper(Modules::FLAGS, 'overrideConfig');
+        $m->overrideConfig($name, $value);
+    }
+
+    /**
+     * Force the experiment $name to assign $group + $params (surfaces through
+     * `universe(...)->assign()`). Throws without the experiments module.
+     */
+    public function overrideExperiment(string $name, string $group, mixed $params): void
+    {
+        /** @var Experiments\ExperimentsModule $m */
+        $m = $this->needForHelper(Modules::EXPERIMENTS, 'overrideExperiment');
+        $m->overrideExperiment($name, $group, $params);
+    }
+
+    /** Drop every flag/config/experiment override in the configured modules. */
+    public function clearOverrides(): void
+    {
+        foreach ([Modules::FLAGS, Modules::EXPERIMENTS] as $name) {
+            $m = $this->module($name);
+            if ($m !== null) {
+                /** @var Flags\FlagsModule|Experiments\ExperimentsModule $m */
+                $m->clearOverrides();
+            }
+        }
+    }
+
+    /**
+     * The project's override verify key + key id from the last /sdk/flags
+     * response, or null (overrides are then never trusted).
+     *
+     * @internal
+     * @return array{0: string, 1: string}|null [encodedKey, keyId]
+     */
+    public function overrideKeyInfo(): ?array
+    {
+        return $this->rulesIfConfigured()?->overrideKeyInfo();
+    }
+
+    /** Opt in/out of the dev-only `se_ov_dev` cookie (`devOverrides` configure option). */
+    public function setDevOverrides(bool $on): void
+    {
+        $this->devOverrides = $on;
+        $this->devOverridesActive = null;
+    }
+
+    /**
+     * True only when `devOverrides` is on AND the process is non-production.
+     * When on in a production process it is ignored with ONE warning.
+     *
+     * @internal
+     */
+    public function devOverridesActive(): bool
+    {
+        if ($this->devOverridesActive !== null) {
+            return $this->devOverridesActive;
+        }
+        if (!$this->devOverrides) {
+            return $this->devOverridesActive = false;
+        }
+        if (!$this->localMode && Env::isProductionEnv($this->env)) {
+            Logger::warn("devOverrides is enabled but this is a production process — ignoring the se_ov_dev cookie");
+            return $this->devOverridesActive = false;
+        }
+        return $this->devOverridesActive = true;
+    }
+
+    // ---- flags module -----------------------------------------------------
+
+    /** Evaluate a flag; $default when unevaluable. Needs the flags module. */
     public function getFlag(string $name, array $user, bool $default = false): bool
     {
-        try {
-            $d = $this->getFlagDetail($name, $user);
-            if ($d->reason === FlagDetail::CLIENT_NOT_READY || $d->reason === FlagDetail::FLAG_NOT_FOUND) {
-                return $default;
-            }
-            return $d->value;
-        } catch (\Throwable $e) {
-            // A runtime read must never throw into the caller — fall back to the
-            // documented default.
-            Logger::error("getFlag('$name'): unexpected error, returning default — " . $e->getMessage());
-            InternalReport::report('getFlag', $e);
-            return $default;
-        }
+        /** @var Flags\FlagsModule|null $m */
+        $m = $this->need(Modules::FLAGS, 'getFlag');
+        return $m === null ? $default : $m->getFlag($name, $user, $default);
     }
 
-    /**
-     * Evaluate a flag and report why it resolved that way. The reason is one of
-     * the FlagDetail constants. The "gate" telemetry beacon fires exactly once
-     * per call (steps 2–5), never for a local override. The reason is computed
-     * at this boundary without changing the canonical Eval_::evalGate.
-     */
+    /** Evaluate a flag and report why. Needs the flags module. */
     public function getFlagDetail(string $name, array $user): FlagDetail
     {
-        try {
-            // 1. Override — short-circuit before telemetry, like getFlag's old path.
-            if (array_key_exists($name, $this->flagOverrides)) {
-                return new FlagDetail($this->flagOverrides[$name], FlagDetail::OVERRIDE);
-            }
-            // 1b. Signed DevTools cookie override (request-scoped), below programmatic.
-            $ov = RequestOverrides::current($this);
-            if ($ov !== null && array_key_exists($name, $ov['gates']) && is_bool($ov['gates'][$name])) {
-                return new FlagDetail($ov['gates'][$name], FlagDetail::OVERRIDE);
-            }
-
-            $this->telemetry->emit('gate', $name);
-
-            // 2. Not initialized — the blob was never fetched.
-            if (!$this->initialized) {
-                return new FlagDetail(false, FlagDetail::CLIENT_NOT_READY);
-            }
-
-            // 3. Gate not present in the blob.
-            $gate = $this->flagsBlob['gates'][$name] ?? null;
-            if ($gate === null) {
-                return new FlagDetail(false, FlagDetail::FLAG_NOT_FOUND);
-            }
-
-            // 4. Gate present but disabled (mirrors evalGate's `enabled` read).
-            $enabled = ($gate['enabled'] ?? null) === true || ($gate['enabled'] ?? null) === 1;
-            if (!$enabled) {
-                return new FlagDetail(false, FlagDetail::OFF);
-            }
-
-            // 5. Run the canonical eval; reason follows the result.
-            $value = Eval_::evalGate($gate, self::withAnonId($user));
-            return new FlagDetail($value, $value ? FlagDetail::RULE_MATCH : FlagDetail::DEFAULT);
-        } catch (\Throwable $e) {
-            // Defensive: a malformed blob or unexpected eval error must never
-            // escape a runtime read — report false / CLIENT_NOT_READY.
-            Logger::error("getFlagDetail('$name'): unexpected error, treating as unevaluable — " . $e->getMessage());
-            InternalReport::report('getFlagDetail', $e);
-            return new FlagDetail(false, FlagDetail::CLIENT_NOT_READY);
-        }
+        /** @var Flags\FlagsModule|null $m */
+        $m = $this->need(Modules::FLAGS, 'getFlagDetail');
+        return $m === null ? new FlagDetail(false, FlagDetail::CLIENT_NOT_READY) : $m->getFlagDetail($name, $user);
     }
+
+    /** Read a dynamic config; $default when absent. Needs the flags module. */
+    public function getConfig(string $name, mixed $default = null): mixed
+    {
+        /** @var Flags\FlagsModule|null $m */
+        $m = $this->need(Modules::FLAGS, 'getConfig');
+        return $m === null ? $default : $m->getConfig($name, $default);
+    }
+
+    /** Read a kill switch (optionally a named switch). Needs the flags module. */
+    public function getKillswitch(string $name, ?string $switchKey = null): bool
+    {
+        /** @var Flags\FlagsModule|null $m */
+        $m = $this->need(Modules::FLAGS, 'getKillswitch');
+        return $m === null ? false : $m->getKillswitch($name, $switchKey);
+    }
+
+    // ---- identity ---------------------------------------------------------
 
     /**
      * Default anonymous_id to the request's __se_anon_id (resolved by
      * Identity::ensure()) when the caller passed no explicit unit. A
-     * caller-supplied user_id/anonymous_id always wins; a no-op if ensure()
-     * never ran.
+     * caller-supplied user_id/anonymous_id always wins.
      */
     public static function withBoundAnonId(array $user): array
-    {
-        return self::withAnonId($user);
-    }
-
-    private static function withAnonId(array $user): array
     {
         $hasUnit = (isset($user['user_id']) && $user['user_id'] !== '')
             || (isset($user['anonymous_id']) && $user['anonymous_id'] !== '');
@@ -720,275 +770,70 @@ class Engine
         return $user;
     }
 
-    /**
-     * Read a dynamic config value, returning $default when the config key is
-     * absent (not in the blob, or the client is not initialized).
-     */
-    public function getConfig(string $name, mixed $default = null): mixed
-    {
-        try {
-            if (array_key_exists($name, $this->configOverrides)) {
-                return $this->configOverrides[$name];
-            }
-            $ov = RequestOverrides::current($this);
-            if ($ov !== null && array_key_exists($name, $ov['configs'])) {
-                return $ov['configs'][$name];
-            }
-            $this->telemetry->emit('config', $name);
-            if (!isset($this->flagsBlob['configs'][$name]) || !array_key_exists('value', $this->flagsBlob['configs'][$name])) {
-                return $default;
-            }
-            return $this->flagsBlob['configs'][$name]['value'];
-        } catch (\Throwable $e) {
-            Logger::error("getConfig('$name'): unexpected error, returning default — " . $e->getMessage());
-            InternalReport::report('getConfig', $e);
-            return $default;
-        }
-    }
+    // ---- experiments module -----------------------------------------------
 
     /**
-     * Read a kill switch's boolean state from the flags blob. Returns the
-     * killswitch's top-level `killed` value, or — when $switchKey is supplied —
-     * the per-key override under `switches[$switchKey]` (falling back to
-     * `killed` when that named switch is absent). Returns false when the
-     * killswitch is not in the blob or the engine is not initialized.
-     *
-     * Kill switches ship in the flags blob's `killswitches` map (the published
-     * `@shipeasy/sdk` reads top-level `killed`/`switches`); their effect is also
-     * folded into gate evaluation, so getFlag already honours an active kill.
-     */
-    public function getKillswitch(string $name, ?string $switchKey = null): bool
-    {
-        try {
-            if ($switchKey === null) {
-                // Signed DevTools override: gates cover kill switches (whole-switch read only).
-                $ov = RequestOverrides::current($this);
-                if ($ov !== null && array_key_exists($name, $ov['gates']) && is_bool($ov['gates'][$name])) {
-                    return $ov['gates'][$name];
-                }
-            }
-            if (!$this->initialized) {
-                return false;
-            }
-            $entry = $this->flagsBlob['killswitches'][$name] ?? null;
-            if (!is_array($entry)) {
-                return false;
-            }
-            if ($switchKey !== null && is_array($entry['switches'] ?? null)
-                && array_key_exists($switchKey, $entry['switches'])) {
-                return (bool) $entry['switches'][$switchKey];
-            }
-            return (bool) ($entry['killed'] ?? false);
-        } catch (\Throwable $e) {
-            Logger::error("getKillswitch('$name'): unexpected error, treating as not killed — " . $e->getMessage());
-            InternalReport::report('getKillswitch', $e);
-            return false;
-        }
-    }
-
-    /**
-     * Evaluate one experiment by name for $user — override → full classify
-     * pipeline (targeting → universe holdout → holdout gate → sticky →
-     * allocation → group), merging the universe defaults under the assigned
-     * variant. Internal: the public surface is `universe($name)->assign($user)`.
-     * Reused by the SSR {@see evaluate()} bootstrap (keyed by experiment name)
-     * and by {@see assignUniverse()}.
-     */
-    private function evalExperimentByName(string $name, ?array $exp, array $user): ExperimentResult
-    {
-        if (isset($this->experimentOverrides[$name])) {
-            $o = $this->experimentOverrides[$name];
-            $universeName = is_array($exp) ? ($exp['universe'] ?? null) : null;
-            $universe = is_string($universeName) ? ($this->expsBlob['universes'][$universeName] ?? null) : null;
-            $paramDefaults = Eval_::paramDefaultsFromSchema(
-                is_array($universe) ? ($universe['param_schema'] ?? null) : null
-            );
-            return new ExperimentResult(true, $o['group'], Eval_::mergeParams($paramDefaults, $o['params']));
-        }
-        // Signed DevTools cookie override: force the group, params from the blob's variant.
-        $ov = RequestOverrides::current($this);
-        if ($ov !== null && isset($ov['exps'][$name]) && is_string($ov['exps'][$name])) {
-            $group = $ov['exps'][$name];
-            $universeName = is_array($exp) ? ($exp['universe'] ?? null) : null;
-            $universe = is_string($universeName) ? ($this->expsBlob['universes'][$universeName] ?? null) : null;
-            $paramDefaults = Eval_::paramDefaultsFromSchema(
-                is_array($universe) ? ($universe['param_schema'] ?? null) : null
-            );
-            $variantParams = null;
-            foreach ((is_array($exp) ? ($exp['groups'] ?? []) : []) as $g) {
-                if (is_array($g) && (string) ($g['name'] ?? '') === $group) {
-                    $variantParams = $g['params'] ?? null;
-                    break;
-                }
-            }
-            return new ExperimentResult(true, $group, Eval_::mergeParams($paramDefaults, $variantParams));
-        }
-        return Eval_::evalExperiment(
-            $exp,
-            $this->flagsBlob,
-            $this->expsBlob,
-            $user,
-            $this->stickyStore,
-            $name
-        );
-    }
-
-    /**
-     * Assign $user within $universeName. A universe is a mutual-exclusion pool,
-     * so a unit lands in **at most one** experiment; the returned
-     * {@see Assignment} exposes the variant + resolved params and auto-logs a
-     * single exposure when enrolled. An un-enrolled unit still resolves `get()`
-     * to the universe defaults. Never throws. This is the sole experiment read
-     * path (there is no `getExperiment` — a caller asks a universe, not an
-     * experiment).
+     * Assign $user within $universeName — at most one experiment, a single
+     * deduped exposure when enrolled. Never throws. Needs the experiments
+     * module; without it, a not-enrolled assignment.
      *
      * @param array<string, mixed> $user
      */
     public function assignUniverse(string $universeName, array $user): Assignment
     {
-        try {
-            $this->telemetry->emit('experiment', $universeName);
-            $user = self::withAnonId($user);
-            $universe = $this->expsBlob['universes'][$universeName] ?? null;
-            $paramDefaults = Eval_::paramDefaultsFromSchema(
-                is_array($universe) ? ($universe['param_schema'] ?? null) : null
-            );
-            $notEnrolled = fn (): Assignment => new Assignment(null, null, $paramDefaults ?? []);
-            if (!is_array($this->expsBlob)) return $notEnrolled();
-
-            // Candidate running experiments in this universe. Deterministic order:
-            // pool-slice offset asc (slices are disjoint so ≤1 matches under
-            // pooling), then name. A universe-held-out or unallocated unit falls
-            // through to the defaults-only handle.
-            $candidates = [];
-            foreach (($this->expsBlob['experiments'] ?? []) as $name => $exp) {
-                if (!is_array($exp)) continue;
-                if (($exp['universe'] ?? null) !== $universeName) continue;
-                if (($exp['status'] ?? null) !== 'running') continue;
-                $candidates[] = [(string) $name, $exp];
-            }
-            usort($candidates, function (array $a, array $b): int {
-                $offA = (int) ($a[1]['poolOffsetBp'] ?? 0);
-                $offB = (int) ($b[1]['poolOffsetBp'] ?? 0);
-                return $offA <=> $offB ?: strcmp($a[0], $b[0]);
-            });
-
-            foreach ($candidates as [$name, $exp]) {
-                $r = $this->evalExperimentByName($name, $exp, $user);
-                if ($r->inExperiment) {
-                    $params = is_array($r->params) ? $r->params : [];
-                    $group = $r->group;
-                    // On-read exposure (spec step 7): defer the single exposure
-                    // to the first param read via the callback, instead of
-                    // firing it here at assign time.
-                    return new Assignment(
-                        $name,
-                        $group,
-                        $params,
-                        function () use ($user, $name, $group): void {
-                            $this->postExposure($user, $name, $group);
-                        },
-                    );
-                }
-                // "holdout"/"out": try the next candidate — under pooling only one
-                // slice can match, so the loop lands on the winner (or falls out).
-            }
-            return $notEnrolled();
-        } catch (\Throwable $e) {
-            // A user-supplied StickyBucketStore or a malformed blob must never
-            // throw an assignment into the caller — report the safe not-enrolled
-            // result.
-            Logger::error("assignUniverse('$universeName'): unexpected error, returning not-enrolled — " . $e->getMessage());
-            InternalReport::report('assignUniverse', $e);
-            return new Assignment(null, null, []);
-        }
+        /** @var Experiments\ExperimentsModule|null $m */
+        $m = $this->need(Modules::EXPERIMENTS, 'universe()->assign');
+        return $m === null ? new Assignment(null, null, []) : $m->assignUniverse($universeName, $user);
     }
 
-    /**
-     * The universe-first experiment read entry point:
-     * `$engine->universe('checkout')->assign($user)`. Returns a reusable handle
-     * bound to one universe; `assign($user)` picks the ≤1 experiment the unit is
-     * pooled into and auto-logs a single exposure. See {@see assignUniverse()}.
-     */
+    /** `$engine->universe('checkout')->assign($user)` — see {@see assignUniverse()}. */
     public function universe(string $name): UniverseHandle
     {
         return new UniverseHandle($this, $name);
     }
 
+    // ---- SSR bootstrap (flags + experiments fill their parts) -------------
+
     /**
      * Batch-evaluate every loaded gate, config and experiment for $user into a
-     * bootstrap payload (`['flags' => ..., 'configs' => ..., 'experiments' =>
-     * ..., 'killswitches' => ...]`) keyed to match the browser SDK's
-     * window.__SE_BOOTSTRAP shape. Local overrides win. Killswitches are folded
-     * into per-gate evaluation, so the standalone `killswitches` map is empty
-     * for this SDK. No telemetry (a batch evaluate is not a per-flag exposure).
+     * bootstrap payload keyed like the browser SDK's window.__SE_BOOTSTRAP.
+     * Each configured module fills its own part; the rest stays empty. No
+     * telemetry.
      */
     public function evaluate(array $user): array
     {
-        $user = self::withAnonId($user);
-
-        $flags = [];
-        foreach (($this->flagsBlob['gates'] ?? []) as $name => $gate) {
-            $flags[$name] = array_key_exists($name, $this->flagOverrides)
-                ? $this->flagOverrides[$name]
-                : Eval_::evalGate($gate, $user);
-        }
-
-        $configs = [];
-        foreach (($this->flagsBlob['configs'] ?? []) as $name => $entry) {
-            $configs[$name] = array_key_exists($name, $this->configOverrides)
-                ? $this->configOverrides[$name]
-                : ($entry['value'] ?? null);
-        }
-
-        // Per-universe param defaults so the client can resolve
-        // `universe(name).get()` to a default even when the unit is not enrolled
-        // anywhere in the universe.
-        $universes = [];
-        $experiments = [];
-        foreach (($this->expsBlob['experiments'] ?? []) as $name => $exp) {
-            $uniName = is_array($exp) ? ($exp['universe'] ?? null) : null;
-            if (is_string($uniName) && !array_key_exists($uniName, $universes)) {
-                $universe = $this->expsBlob['universes'][$uniName] ?? null;
-                $defaults = Eval_::paramDefaultsFromSchema(
-                    is_array($universe) ? ($universe['param_schema'] ?? null) : null
-                );
-                $universes[$uniName] = ['defaults' => (object) ($defaults ?? [])];
-            }
-            $r = $this->evalExperimentByName($name, is_array($exp) ? $exp : null, $user);
-            $entry = [
-                'inExperiment' => $r->inExperiment,
-                'group' => $r->group,
-                'params' => $r->inExperiment ? (is_array($r->params) ? $r->params : []) : ($r->params ?? []),
-            ];
-            if (is_string($uniName)) {
-                $entry['universe'] = $uniName;
-            }
-            $experiments[$name] = $entry;
-        }
-
+        $user = self::withBoundAnonId($user);
+        /** @var Flags\FlagsModule|null $flags */
+        $flags = $this->module(Modules::FLAGS);
+        /** @var Experiments\ExperimentsModule|null $exps */
+        $exps = $this->module(Modules::EXPERIMENTS);
+        $f = $flags?->evaluate($user) ?? ['flags' => [], 'configs' => []];
+        $e = $exps?->evaluate($user) ?? ['experiments' => [], 'universes' => []];
         return [
-            'flags' => (object) $flags,
-            'configs' => (object) $configs,
-            'experiments' => (object) $experiments,
+            'flags' => (object) $f['flags'],
+            'configs' => (object) $f['configs'],
+            'experiments' => (object) $e['experiments'],
             'killswitches' => (object) [],
-            'universes' => (object) $universes,
+            'universes' => (object) $e['universes'],
         ];
     }
 
     /**
-     * Return the cross-platform SSR bootstrap <script> tag for a request:
-     * /sdk/runtime.js reads its data-* attributes, installs window.shipeasy,
-     * republishes window.__SE_BOOTSTRAP for the npm client SDK and writes the
-     * anon cookie. No key is embedded.
+     * The cross-platform SSR bootstrap <script> tag for a request. No key is
+     * embedded. '' (with one warning) when neither flags nor experiments is
+     * configured — there is nothing to bootstrap.
      *
      * $opts: ['anonId' => string, 'i18nProfile' => 'en:prod', 'baseUrl' => '...'].
      */
     public function bootstrapScriptTag(array $user = [], array $opts = []): string
     {
+        if (!$this->hasModule(Modules::FLAGS) && !$this->hasModule(Modules::EXPERIMENTS)) {
+            Modules::warnMissing(Modules::FLAGS, 'bootstrapScriptTag');
+            return '';
+        }
         $payload = $this->evaluate($user);
-        $base = self::cdnBase($opts['baseUrl'] ?? $this->cdnBaseUrl);
-        $profile = $opts['i18nProfile'] ?? $this->profile ?? 'en:prod';
+        $base = self::cdnBase($opts['baseUrl'] ?? $this->option('cdnBaseUrl'));
+        $profile = $opts['i18nProfile'] ?? $this->option('profile') ?? 'en:prod';
         $attrs = [
             'data-se-bootstrap',
             'data-se-boot',
@@ -996,15 +841,14 @@ class Engine
             self::attr('data-configs', json_encode($payload['configs'])),
             self::attr('data-experiments', json_encode($payload['experiments'])),
             self::attr('data-killswitches', json_encode($payload['killswitches'])),
-            self::attr('data-i18n-profile', $profile),
+            self::attr('data-i18n-profile', (string) $profile),
             self::attr('data-api-url', $base),
         ];
         if (!empty($opts['anonId'])) {
             $attrs[] = self::attr('data-anon-id', $opts['anonId']);
         }
         // Carry the server-identified user so the browser SDK adopts the same
-        // identity on first paint — killing the anon->identified flip. Only the
-        // identified traits ride here; anonymous_id already rides data-anon-id.
+        // identity on first paint. anonymous_id already rides data-anon-id.
         $dataUser = self::identityAttrs($user);
         if ($dataUser !== null) {
             $attrs[] = self::attr('data-user', $dataUser);
@@ -1013,212 +857,96 @@ class Engine
         return '<script src="' . $src . '" ' . implode(' ', $attrs) . '></script>';
     }
 
-    /**
-     * Return the i18n loader <script> tag. The loader fetches translations for
-     * the profile using the PUBLIC client key (safe to embed in HTML).
-     *
-     * Every argument is OPTIONAL and falls back to what configure() set:
-     * $clientKey to the configured `clientKey`, $profile to `profile`,
-     * $opts['baseUrl'] to `cdnBaseUrl`. $opts['hideUntilReady'] (default false)
-     * adds `data-hide-until-ready="true"` (the loader hides the page until the
-     * strings are applied).
-     */
+    // ---- i18n module ------------------------------------------------------
+
+    /** The i18n loader <script> tag. Needs the i18n module; '' without it. */
     public function i18nScriptTag(?string $clientKey = null, ?string $profile = null, array $opts = []): string
     {
-        $base = self::cdnBase($opts['baseUrl'] ?? $this->cdnBaseUrl);
-        $key = $clientKey ?? $this->clientKey ?? '';
-        $this->warnMissingTagSetting('i18nScriptTag', 'clientKey', $key);
-        $src = htmlspecialchars($base . '/sdk/i18n/loader.js', ENT_QUOTES);
-        // Explicit close tag: HTML has no self-closing <script/> — the parser
-        // would swallow everything up to the next </script>.
-        return '<script src="' . $src . '" '
-            . self::attr('data-key', $key) . ' '
-            . self::attr('data-profile', $this->i18nProfile($profile))
-            . (!empty($opts['hideUntilReady']) ? ' data-hide-until-ready="true"' : '')
-            . '></script>';
+        /** @var I18n\I18nModule|null $m */
+        $m = $this->need(Modules::I18N, 'i18nScriptTag');
+        return $m === null ? '' : $m->scriptTag($clientKey, $profile, $opts);
     }
 
     /**
-     * The profile's published strings blob — `['locale' => 'ru', 'strings' =>
-     * [key => value]]` (`locale` only when the CDN sent one) — or null when it
-     * cannot be had: offline / test mode, no key, network or HTTP failure. Never
-     * throws; a failure is logged at warn.
-     *
-     * Fetched from `{cdnBaseUrl}/sdk/i18n/strings?profile=…` with the PUBLIC
-     * client key (falling back to the server key, which the route also accepts
-     * for server-side use — it rides a request header, never the page), and
-     * cached in-process per (key, profile) for `i18nCacheTtl` seconds.
+     * The profile's published strings blob, or null. Needs the i18n module.
      *
      * @return array{locale?: string, strings: array<string, string>}|null
      */
     public function i18nLabels(?string $profile = null): ?array
     {
-        $profile = $this->i18nProfile($profile);
-        // Test / offline / network-gated engines never fetch: t() renders keys.
-        if ($this->localMode || $this->offline) {
-            return null;
-        }
-        $key = ($this->clientKey ?? '') !== '' ? (string) $this->clientKey : $this->apiKey;
-        if ($key === '') {
-            $this->warnMissingTagSetting('i18nLabels', 'clientKey', $key);
-            return null;
-        }
-        $cacheKey = $key . '|' . $profile;
-        $now = microtime(true);
-        $hit = $this->i18nCache[$cacheKey] ?? null;
-        if ($hit !== null && $hit['expires'] > $now) {
-            return $hit['blob'];
-        }
-
-        $blob = null;
-        try {
-            $blob = $this->fetchI18nStrings($profile, $key);
-        } catch (\Throwable $e) {
-            Logger::warn("i18nLabels('$profile'): failed to fetch strings — " . $e->getMessage());
-        }
-        if ($blob === null) {
-            // Keep serving a stale copy rather than regressing a page to raw keys
-            // on a CDN blip; remember the failure briefly either way so a page
-            // with a hundred t() calls doesn't wait out a hundred timeouts.
-            $stale = $hit['blob'] ?? null;
-            $this->storeI18n($cacheKey, $stale, $now + min($this->i18nCacheTtl, 10));
-            return $stale;
-        }
-        $this->storeI18n($cacheKey, $blob, $now + $this->i18nCacheTtl);
-        return $blob;
+        /** @var I18n\I18nModule|null $m */
+        $m = $this->need(Modules::I18N, 'i18nLabels');
+        return $m?->labels($profile);
     }
 
     /**
-     * Server-side translate — the PHP twin of sdk-ts's `i18n.t(key, fallback,
-     * vars)` / sdk-ruby's `Shipeasy::I18n.t`. Never throws.
-     *
-     *  - `renderKeysOnly` (default: test env), and an offline / test-mode engine
-     *    (nothing can be fetched by design), return $key verbatim.
-     *  - A missing key, or a profile whose strings can't be fetched, renders
-     *    $fallback — through the same interpolation and plural rules — or, with
-     *    no fallback, the key.
-     *  - Plurals: a numeric `count` tries `key.<category>` (zero/one/two/few/many/
-     *    other, CLDR cardinal rules for the blob's locale), then `key.other`,
-     *    then `key`.
-     *  - The value (or fallback) is a message in Shipeasy's ICU subset —
-     *    `{{var}}` / `{var}`, `{n, number}`, `{d, date}` / `{d, time}`,
-     *    `plural` (with `offset:k`, `=N`), `selectordinal`, `select` — rendered
-     *    by {@see I18n\Message} exactly as sdk-ts's `i18n.t()` renders it.
-     *
-     * An array in the $fallback position is taken as the variables (Ruby's
-     * trick), so `t('k', ['count' => 2])` reads naturally; explicit $variables
-     * win on a clash.
+     * Server-side translate. Needs the i18n module; without it, the key.
      *
      * @param string|array<string, mixed>|null $fallback
      * @param array<string, mixed> $variables
      */
     public function t(string $key, string|array|null $fallback = null, array $variables = [], ?string $profile = null): string
     {
-        try {
-            if (is_array($fallback)) {
-                $variables = $variables + $fallback;
-                $fallback = null;
-            }
-            if ($this->rendersKeysOnly() || $this->localMode || $this->offline) {
-                return $key;
-            }
-            $profile = $this->i18nProfile($profile);
-            $blob = $this->i18nLabels($profile);
-            $strings = $blob['strings'] ?? [];
-            $locale = $blob['locale'] ?? explode(':', $profile)[0];
-            $value = null;
-            foreach (I18n\Plurals::candidateKeys($key, $variables, $locale) as $candidate) {
-                if (isset($strings[$candidate])) {
-                    $value = $strings[$candidate];
-                    break;
-                }
-            }
-            $value ??= $fallback ?? $key;
-            return I18n\Message::format((string) $value, $variables, $locale);
-        } catch (\Throwable $e) {
-            Logger::warn("t('$key'): rendered the key — " . $e->getMessage());
-            return $key;
-        }
+        /** @var I18n\I18nModule|null $m */
+        $m = $this->need(Modules::I18N, 't');
+        return $m === null ? $key : $m->t($key, $fallback, $variables, $profile);
     }
 
-    /**
-     * BCP 47 locale for a profile: the strings blob's `locale` when it was
-     * fetched, else the profile's language (`ru` for `ru:prod`, when it is
-     * shaped like a locale tag — a custom `marketing` profile is not), else `en`.
-     */
+    /** BCP 47 locale for a profile. Needs the i18n module; without it, 'en'. */
     public function i18nLocale(?string $profile = null): string
     {
-        $profile = $this->i18nProfile($profile);
-        $blob = $this->i18nLabels($profile);
-        $fromBlob = $blob['locale'] ?? null;
-        if (is_string($fromBlob) && $fromBlob !== '') {
-            return $fromBlob;
-        }
-        $head = explode(':', $profile)[0];
-        return preg_match('/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/', $head) === 1 ? $head : 'en';
+        /** @var I18n\I18nModule|null $m */
+        $m = $this->need(Modules::I18N, 'i18nLocale');
+        return $m === null ? 'en' : $m->locale($profile);
     }
 
     /**
-     * Date / time / number / currency / list / relative-time formatters bound to
-     * {@see i18nLocale()} for the profile. See {@see I18n\Formatter}.
+     * Formatters bound to {@see i18nLocale()}. Needs the i18n module; without
+     * it, a formatter for 'en'.
      */
     public function i18nFormat(?string $profile = null): I18n\Formatter
     {
-        return new I18n\Formatter($this->i18nLocale($profile));
+        /** @var I18n\I18nModule|null $m */
+        $m = $this->need(Modules::I18N, 'i18nFormat');
+        return $m === null ? new I18n\Formatter('en') : $m->format($profile);
     }
 
-    /**
-     * The profile's strings inlined as `<script id="i18n-data"
-     * type="application/json">…</script>` so the browser has them on first
-     * paint with no loader round-trip. `<`, `>`, `&` and U+2028/2029 are
-     * \u-escaped, so a value holding `</script>` or `<!--` cannot break out of
-     * the element. Empty string when the blob is unavailable.
-     */
+    /** The profile's strings inlined as JSON. Needs the i18n module; '' without it. */
     public function i18nInlineData(?string $profile = null): string
     {
-        $blob = $this->i18nLabels($this->i18nProfile($profile));
-        if ($blob === null) {
-            return '';
-        }
-        // strings must stay a JSON object even when empty ([] would be an array).
-        $blob['strings'] = (object) $blob['strings'];
-        $json = json_encode(
-            $blob,
-            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP
-                | JSON_INVALID_UTF8_SUBSTITUTE
-        );
-        if (!is_string($json)) {
-            return '';
-        }
-        return '<script id="i18n-data" type="application/json">' . $json . '</script>';
+        /** @var I18n\I18nModule|null $m */
+        $m = $this->need(Modules::I18N, 'i18nInlineData');
+        return $m === null ? '' : $m->inlineData($profile);
     }
 
-    /**
-     * {@see i18nInlineData()} + {@see i18nScriptTag()} for one profile — both
-     * halves carry the SAME profile. The loader re-fetches whatever its
-     * data-profile names, so a loader left on the configured profile would
-     * replace the inlined per-user language with the default one (sdk-ruby #740).
-     *
-     * $opts: ['clientKey' => string, 'baseUrl' => string, 'hideUntilReady' => bool].
-     *
-     * @param array<string, mixed> $opts
-     */
+    /** i18nInlineData() + i18nScriptTag() for one profile. Needs the i18n module. */
     public function i18nHeadTags(?string $profile = null, array $opts = []): string
     {
-        $profile = $this->i18nProfile($profile);
-        $inline = $this->i18nInlineData($profile);
-        $loader = $this->i18nScriptTag($opts['clientKey'] ?? null, $profile, $opts);
-        return $inline === '' ? $loader : $inline . "\n" . $loader;
+        /** @var I18n\I18nModule|null $m */
+        $m = $this->need(Modules::I18N, 'i18nHeadTags');
+        return $m === null ? '' : $m->headTags($profile, $opts);
     }
 
     /**
-     * GET the strings blob. Protected so a test can stand in for the network.
+     * Fetch a profile's strings blob through the overridable transport seam.
      *
-     * @return array{locale?: string, strings: array<string, string>}|null
+     * @internal Called by the i18n module.
+     * @return array<string, mixed>|null
+     */
+    public function fetchI18nStringsFor(string $profile, string $sdkKey): ?array
+    {
+        return $this->fetchI18nStrings($profile, $sdkKey);
+    }
+
+    /**
+     * GET the strings blob from the CDN. Protected so a test can stand in for
+     * the network.
+     *
+     * @return array<string, mixed>|null
      */
     protected function fetchI18nStrings(string $profile, string $sdkKey): ?array
     {
-        $url = self::cdnBase($this->cdnBaseUrl) . '/sdk/i18n/strings?profile=' . rawurlencode($profile);
+        $url = self::cdnBase($this->option('cdnBaseUrl')) . '/sdk/i18n/strings?profile=' . rawurlencode($profile);
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
@@ -1239,70 +967,21 @@ class Engine
             throw new \RuntimeException("GET /sdk/i18n/strings: HTTP $status");
         }
         $data = json_decode((string) $body, true);
-        return is_array($data) ? self::normalizeI18nBlob($data) : null;
+        return is_array($data) ? $data : null;
     }
+
+    // ---- devtools tag (core: needs no module) -----------------------------
 
     /**
-     * Keep only what t() and the inline tag rely on: a string `locale` and a
-     * flat string map.
-     *
-     * @param array<mixed> $data
-     * @return array{locale?: string, strings: array<string, string>}
-     */
-    private static function normalizeI18nBlob(array $data): array
-    {
-        $strings = [];
-        foreach ((is_array($data['strings'] ?? null) ? $data['strings'] : []) as $k => $v) {
-            if (is_scalar($v)) {
-                $strings[(string) $k] = (string) $v;
-            }
-        }
-        $blob = ['strings' => $strings];
-        if (is_string($data['locale'] ?? null) && $data['locale'] !== '') {
-            $blob = ['locale' => $data['locale']] + $blob;
-        }
-        return $blob;
-    }
-
-    /** @param array<string, mixed>|null $blob */
-    private function storeI18n(string $cacheKey, ?array $blob, float $expires): void
-    {
-        // Bounded: profiles are few, but a caller deriving them from input mustn't grow this forever.
-        if (count($this->i18nCache) >= 200 && !isset($this->i18nCache[$cacheKey])) {
-            $this->i18nCache = [];
-        }
-        $this->i18nCache[$cacheKey] = ['blob' => $blob, 'expires' => $expires];
-    }
-
-    private function i18nProfile(?string $profile): string
-    {
-        return ($profile ?? '') !== '' ? (string) $profile : ($this->profile ?? 'en:prod');
-    }
-
-    private function rendersKeysOnly(): bool
-    {
-        return $this->renderKeysOnly ?? Env::isTestEnv();
-    }
-
-    /**
-     * Return the devtools overlay <script> tag. se-devtools.js is a hosted,
-     * self-executing bundle — nothing to install — that reads the project and
-     * the PUBLIC client key off the tag. The overlay opens with Shift+Alt+S or
-     * on any page loaded with `?se=1`.
-     *
-     * Every argument is OPTIONAL and falls back to what configure() set:
-     * $projectId to the configured `projectId`, $opts['clientKey'] to
-     * `clientKey`, $opts['baseUrl'] to `cdnBaseUrl`. $opts['defer'] (default
-     * true) keeps the overlay off the critical rendering path — a developer tool
-     * is never needed for first paint.
-     *
-     * $opts: ['clientKey' => string, 'baseUrl' => string, 'defer' => bool].
+     * The devtools overlay <script> tag (hosted se-devtools.js). Every argument
+     * falls back to configure(): $projectId → `projectId`, $opts['clientKey'] →
+     * `clientKey`, $opts['baseUrl'] → `cdnBaseUrl`. $opts['defer'] defaults true.
      */
     public function devtoolsScriptTag(?string $projectId = null, array $opts = []): string
     {
-        $base = self::cdnBase($opts['baseUrl'] ?? $this->cdnBaseUrl);
-        $pid = $projectId ?? $this->projectId ?? '';
-        $key = $opts['clientKey'] ?? $this->clientKey ?? '';
+        $base = self::cdnBase($opts['baseUrl'] ?? $this->option('cdnBaseUrl'));
+        $pid = (string) ($projectId ?? $this->option('projectId') ?? '');
+        $key = (string) ($opts['clientKey'] ?? $this->option('clientKey') ?? '');
         $this->warnMissingTagSetting('devtoolsScriptTag', 'projectId', $pid);
         $this->warnMissingTagSetting('devtoolsScriptTag', 'clientKey', $key);
         $attrs = [
@@ -1317,32 +996,33 @@ class Engine
     }
 
     /**
-     * Store the SSR tag defaults from a configure() options array, so the tag
+     * Store the tag / i18n defaults from a configure() options array, so the
      * helpers can be called with no arguments at all.
      *
      * @param array<string, mixed> $opts
      */
     private function applyTagOptions(array $opts): void
     {
-        $this->clientKey = isset($opts['clientKey']) ? (string) $opts['clientKey'] : $this->clientKey;
-        $this->profile = isset($opts['profile']) ? (string) $opts['profile'] : $this->profile;
-        $this->projectId = isset($opts['projectId']) ? (string) $opts['projectId'] : $this->projectId;
-        $this->cdnBaseUrl = isset($opts['cdnBaseUrl']) ? (string) $opts['cdnBaseUrl'] : $this->cdnBaseUrl;
+        foreach (['clientKey', 'profile', 'projectId', 'cdnBaseUrl'] as $k) {
+            if (isset($opts[$k])) {
+                $this->options[$k] = (string) $opts[$k];
+            }
+        }
         if (isset($opts['i18nCacheTtl']) && is_numeric($opts['i18nCacheTtl'])) {
-            $this->i18nCacheTtl = max(0, (int) $opts['i18nCacheTtl']);
+            $this->options['i18nCacheTtl'] = max(0, (int) $opts['i18nCacheTtl']);
         }
         if (array_key_exists('renderKeysOnly', $opts)) {
-            $this->renderKeysOnly = $opts['renderKeysOnly'] === null ? null : (bool) $opts['renderKeysOnly'];
+            $this->options['renderKeysOnly'] = $opts['renderKeysOnly'] === null ? null : (bool) $opts['renderKeysOnly'];
         }
     }
 
     /**
-     * A tag built with no key / project id is not an error — it renders, and the
-     * browser bundle reports what it needs — but it is never what the caller
-     * wanted. Logged once per (helper, setting): a tag helper runs on every
-     * render, and one misconfiguration must not log a line per request.
+     * A tag built with no key / project id still renders, but it is never what
+     * the caller wanted. Logged once per (helper, setting).
+     *
+     * @internal Also used by the i18n module.
      */
-    private function warnMissingTagSetting(string $fnName, string $setting, string $value): void
+    public function warnMissingTagSetting(string $fnName, string $setting, string $value): void
     {
         if ($value !== '') {
             return;
@@ -1356,12 +1036,8 @@ class Engine
     }
 
     /**
-     * Identity traits to publish on the bootstrap tag as `data-user`: the user's
-     * attributes minus `anonymous_id` (which rides `data-anon-id`), dropping
-     * null values only (empty strings and other present values are kept, to
-     * match the cross-SDK contract). Insertion order is preserved for stable,
-     * deterministic output. Returns null when nothing identified remains (a
-     * purely anonymous request) so no PII is emitted on the tag.
+     * Identity traits for the bootstrap tag's `data-user`: the attributes minus
+     * `anonymous_id`, dropping nulls; null when nothing identified remains.
      *
      * @param array<string, mixed> $identity
      */
@@ -1372,10 +1048,7 @@ class Engine
         }
         $traits = [];
         foreach ($identity as $key => $value) {
-            if ($key === 'anonymous_id') {
-                continue;
-            }
-            if ($value === null) {
+            if ($key === 'anonymous_id' || $value === null) {
                 continue;
             }
             $traits[$key] = $value;
@@ -1386,39 +1059,30 @@ class Engine
         return json_encode($traits, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
-    private static function cdnBase(?string $override): string
+    /** @internal The CDN origin for the loader scripts, without a trailing slash. */
+    public static function cdnBase(?string $override): string
     {
         return rtrim($override ?: self::DEFAULT_CDN_BASE, '/');
     }
 
-    private static function attr(string $name, string $value): string
+    /** @internal One escaped HTML attribute. */
+    public static function attr(string $name, string $value): string
     {
         return $name . '="' . htmlspecialchars($value, ENT_QUOTES) . '"';
     }
 
+    // ---- events module ----------------------------------------------------
+
+    /** Record a metric event for $userId. Needs the events module. */
     public function track(string $userId, string $eventName, array $properties = []): void
     {
-        try {
-            if ($this->localMode || $this->offline) return; // test/offline never sends events
-            $safeProps = $this->stripPrivate($properties);
-            $event = [
-                'type' => 'metric',
-                'event_name' => $eventName,
-                'user_id' => $userId,
-                'ts' => (int) (microtime(true) * 1000),
-            ];
-            if (!empty($safeProps)) $event['properties'] = $safeProps;
-            $body = json_encode(['events' => [$event]], JSON_UNESCAPED_UNICODE);
-            $this->postNonBlocking('/collect', $body);
-        } catch (\Throwable $e) {
-            // Fire-and-forget: a tracking failure must never break the caller.
-            Logger::warn("track('$eventName'): event dropped — " . $e->getMessage());
-        }
+        /** @var Events\EventsModule|null $m */
+        $m = $this->need(Modules::EVENTS, 'track');
+        $m?->track($userId, $eventName, $properties);
     }
 
     /**
-     * Drop caller-marked private attributes from an outbound props bag. Returns
-     * the props unchanged when no private attributes are configured.
+     * Drop caller-marked private attributes from an outbound props bag.
      *
      * @param array<string, mixed> $props
      * @return array<string, mixed>
@@ -1432,166 +1096,65 @@ class Engine
         return $props;
     }
 
-    // ---- see() structured error reporting ----
+    // ---- errors module ----------------------------------------------------
 
     /**
-     * Report a caught throwable (or a thrown non-throwable problem). Fire-and-
-     * forget; never blocks or throws into the request path. Terminate with
-     * ->to($outcome):
+     * Report a caught throwable (or a thrown non-throwable problem). Terminate
+     * with ->to($outcome). Needs the errors module; without it, an inert chain.
      *
-     *     $client->see($e)->causesThe("checkout")->to("use cached prices");
+     *     $engine->see($e)->causesThe("checkout")->to("use cached prices");
      */
-    public function see(mixed $problem): SeeChain
+    public function see(mixed $problem): SeeChainInterface
     {
-        try {
-            return new SeeChain($problem, $this->dispatchSee(...));
-        } catch (\Throwable $e) {
-            // Error reporting must never raise into the caller — hand back an
-            // inert chain whose ->to() is a no-op.
-            Logger::warn('see(): could not build report chain — ' . $e->getMessage());
-            return new SeeChain($problem, static function (): void {
-            });
-        }
+        /** @var Errors\ErrorsModule|null $m */
+        $m = $this->need(Modules::ERRORS, 'see');
+        return $m === null ? new NullSeeChain() : $m->see($problem);
+    }
+
+    /** Report a non-exception problem. Needs the errors module. */
+    public function seeViolation(string $name): SeeChainInterface
+    {
+        /** @var Errors\ErrorsModule|null $m */
+        $m = $this->need(Modules::ERRORS, 'seeViolation');
+        return $m === null ? new NullSeeChain() : $m->seeViolation($name);
     }
 
     /**
-     * Report a non-exception problem. The name is a stable fingerprint key —
-     * put variable data in ->extras(), never the name.
+     * Mark a throwable as expected control flow — reports nothing. It only
+     * stamps the throwable, so it works (after one warning) without the errors
+     * module too.
      */
-    public function seeViolation(string $name): SeeChain
-    {
-        try {
-            return new SeeChain(new Violation($name), $this->dispatchSee(...));
-        } catch (\Throwable $e) {
-            Logger::warn('seeViolation(): could not build report chain — ' . $e->getMessage());
-            return new SeeChain(new Violation($name), static function (): void {
-            });
-        }
-    }
-
-    /** Mark a throwable as expected control flow — reports nothing. */
     public function controlFlowException(\Throwable $err): ControlFlowChain
     {
-        return new ControlFlowChain($err);
+        /** @var Errors\ErrorsModule|null $m */
+        $m = $this->need(Modules::ERRORS, 'controlFlowException');
+        return $m === null ? new ControlFlowChain($err) : $m->controlFlowException($err);
+    }
+
+    // ---- transport --------------------------------------------------------
+
+    /**
+     * POST one event to /collect, fire-and-forget. Callers check
+     * {@see isLocalOnly()} first.
+     *
+     * @internal The shared /collect transport for the modules.
+     * @param array<string, mixed> $event
+     */
+    public function collect(array $event): void
+    {
+        $body = json_encode(['events' => [$event]], JSON_UNESCAPED_UNICODE);
+        if ($body === false) {
+            throw new \RuntimeException('could not encode event: ' . json_last_error_msg());
+        }
+        $this->postNonBlocking('/collect', $body);
     }
 
     /**
-     * Build the wire event and fire-and-forget POST it to /collect. No-op in
-     * local/test mode. Spam-guarded. Never raises into caller code.
+     * GET $path from the edge. Protected so a test can stand in for the network.
      *
-     * @param array<string, mixed>|null $extras
+     * @return array{0: int, 1: array<string, string>, 2: string} [status, headers, body]
      */
-    private function dispatchSee(mixed $problem, string $subject, string $outcome, ?array $extras): void
-    {
-        if ($this->localMode || $this->offline) {
-            return; // test/offline never sends events
-        }
-        try {
-            $safeExtras = $extras !== null ? $this->stripPrivate($extras) : null;
-            $ev = See::buildEvent(
-                $problem,
-                $subject,
-                $outcome,
-                $safeExtras,
-                'server',
-                self::VERSION,
-                $this->env,
-                SeeContext::correlationId()
-            );
-            if (!$this->seeLimiter->shouldSend($ev)) {
-                return;
-            }
-            $body = json_encode(['events' => [$ev]], JSON_UNESCAPED_UNICODE);
-            $this->postNonBlocking('/collect', $body);
-        } catch (\Throwable $e) {
-            // Reporting must never raise into caller code.
-            Logger::warn('see(): report dropped — ' . $e->getMessage());
-        }
-    }
-
-    /**
-     * POST a single exposure for an enrolled ($user, $experiment, $group).
-     * Deduped per process (bounded set) so repeated `assign()` calls in one
-     * request/worker don't spam /collect. Fire-and-forget; no-op in local/test
-     * mode. This is how {@see assignUniverse()} auto-logs — the browser's
-     * auto-exposure parity for SSR.
-     *
-     * @param array<string, mixed> $user
-     */
-    private function postExposure(array $user, string $experiment, string $group): void
-    {
-        try {
-            if ($this->localMode || $this->offline) return; // test/offline never sends events
-            $uid = (string) ($user['user_id'] ?? $user['anonymous_id'] ?? '');
-            $dedupKey = "$uid:$experiment:$group";
-            if (isset($this->exposureSeen[$dedupKey])) return;
-            if (count($this->exposureSeen) > 5000) $this->exposureSeen = [];
-            $this->exposureSeen[$dedupKey] = true;
-            $event = [
-                'type' => 'exposure',
-                'experiment' => $experiment,
-                'group' => $group,
-                'ts' => (int) (microtime(true) * 1000),
-            ];
-            if (isset($user['user_id']) && $user['user_id'] !== '') {
-                $event['user_id'] = (string) $user['user_id'];
-            }
-            if (isset($user['anonymous_id']) && $user['anonymous_id'] !== '') {
-                $event['anonymous_id'] = (string) $user['anonymous_id'];
-            }
-            $body = json_encode(['events' => [$event]], JSON_UNESCAPED_UNICODE);
-            $this->postNonBlocking('/collect', $body);
-        } catch (\Throwable $e) {
-            // Fire-and-forget: an exposure failure must never break the caller.
-            Logger::warn("postExposure('$experiment'): exposure dropped — " . $e->getMessage());
-        }
-    }
-
-    private function fetchAll(): void
-    {
-        $newFlags = null;
-        $newExps = null;
-        $changed = false;
-
-        [$flagsStatus, $flagsHeaders, $flagsBody] = $this->httpGet('/sdk/flags', $this->flagsEtag);
-        if ($flagsStatus === 200) {
-            if (!empty($flagsHeaders['etag'])) $this->flagsEtag = $flagsHeaders['etag'];
-            $newFlags = json_decode($flagsBody, true);
-            $changed = true;
-        } elseif ($flagsStatus !== 304) {
-            throw new \RuntimeException("/sdk/flags: $flagsStatus");
-        }
-
-        [$expsStatus, $expsHeaders, $expsBody] = $this->httpGet('/sdk/experiments', $this->expsEtag);
-        if ($expsStatus === 200) {
-            if (!empty($expsHeaders['etag'])) $this->expsEtag = $expsHeaders['etag'];
-            $newExps = json_decode($expsBody, true);
-            $changed = true;
-        } elseif ($expsStatus !== 304) {
-            throw new \RuntimeException("/sdk/experiments: $expsStatus");
-        }
-
-        if ($changed) {
-            $this->applyData($newFlags, $newExps);
-        }
-    }
-
-    /**
-     * Install freshly-fetched blobs and notify change listeners. A null arg
-     * means "that blob was not refreshed" (e.g. a 304) — keep the existing one.
-     * Called from fetchAll() on any 200; tests drive change-listener firing
-     * through this seam without real network.
-     *
-     * @internal Not part of the public contract — used by fetchAll() and tests.
-     */
-    public function applyData(?array $flags, ?array $exps): void
-    {
-        if ($flags !== null) $this->flagsBlob = $flags;
-        if ($exps !== null) $this->expsBlob = $exps;
-        $this->fireChange();
-    }
-
-    private function httpGet(string $path, ?string $etag): array
+    protected function httpGet(string $path, ?string $etag): array
     {
         $ch = curl_init($this->baseUrl . $path);
         $headers = ['X-SDK-Key: ' . $this->apiKey];

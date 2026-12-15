@@ -25,13 +25,49 @@ Users are taught exactly **two** things, and the docs must never drift from them
 Plus the package-level functions that let users avoid the heavyweight object:
 `Shipeasy\overrideFlag` / `overrideConfig` / `overrideExperiment` /
 `clearOverrides`, `onChange`, `bootstrapScriptTag` / `i18nScriptTag` /
-`devtoolsScriptTag`, the global-form `ShipeasyProvider` (OpenFeature), and the
-`see()` family.
+`devtoolsScriptTag`, the global-form `ShipeasyProvider` (OpenFeature), the
+`see()` family, and the bug intake `createBug` / `createFeatureRequest`.
 
 **The `Engine` class is an internal detail. Do NOT document it.** It stays public
 for advanced/back-compat use, but no page, snippet, skill, or the README should
 tell a user to construct or call an `Engine`. New user-facing capability should
 get a `configure`-style or package-level affordance, then be documented through it.
+
+## Modules (core + six)
+
+The SDK is modular (0.31.0): `Shipeasy\configure()` takes a `modules` option
+listing the modules to start; absent ⇒ every module (existing integrations are
+unchanged). Composer autoloads lazily, so a module's classes load only when it is
+configured.
+
+- **Core** (`Shipeasy\` root): `Engine` (keys, env, network gate, transport,
+  `/collect`, lifecycle, the module registry by name), `Client`, `Modules`,
+  `Module`, logging, telemetry, `InternalReport`, `Identity`, `Env`, the see()
+  wire event + limiter + ambient context (`See`, `SeeLimiter`, `SeeContext` —
+  self-monitoring builds the same event), `NullSeeChain`, and the thin result
+  types the not-ready defaults return (`FlagDetail`, `Assignment`, the universe
+  handles). **No feature logic.**
+- **Modules**, one namespace each: `Flags\FlagsModule`,
+  `Experiments\ExperimentsModule` (+ `ExperimentResult`, `InMemoryStickyStore`),
+  `Events\EventsModule`, `Errors\ErrorsModule` (+ `SeeChain`, `Violation`,
+  `ControlFlowChain`/`Tail`, `ExpectedRegistry`), `I18n\I18nModule` (+
+  `Formatter`, `Message`, `Plurals`), `BugReports\BugReportsModule` (wraps
+  `Admin\AdminClient`'s public intake; guzzle loads on the first call).
+- **Shared rules** (flags + experiments only): `Rules\Rules` (blobs, verify key,
+  request overrides), `Eval_`, `Murmur3`, `RequestOverrides`, `OverrideCookie`.
+
+Rules: core names module classes only in `Modules::CLASSES` (`::class` strings
+don't autoload) and in `@var` docblocks — never `new`/`instanceof`/static calls
+on them outside a path that runs only when that module is configured (the two
+deliberate exceptions: a missing-i18n `i18nFormat()` returns an `en` `Formatter`,
+and a missing-errors `controlFlowException()` still marks the throwable). A read into
+a missing module warns once per (module, API) via `Modules::warnMissing()` and
+returns the not-ready default; test helpers throw (`Modules::missingForHelper()`).
+`Engine::fetchPaths()` fetches only what configured modules need. A new feature
+API goes into its module and gets a delegating method on `Engine` (+ a package
+function if it is package-level). `tests/ModuleIsolationTest.php` runs a fresh
+PHP process per module and fails if another module's class was declared — extend
+its class lists when you add a class to a module.
 
 ## HARD RULE: change the SDK → update the docs in the SAME change
 

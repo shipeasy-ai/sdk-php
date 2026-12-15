@@ -57,6 +57,10 @@ optional on the constructor — individual operations also accept an explicit
 Two dedicated endpoints, so there is no discriminator to set and no fields from
 the other kind in the request. Both accept just a `title`.
 
+For intake alone you do not need this client: the SDK's bug_reports module
+(`Shipeasy\createBug()` / `createFeatureRequest()`, with the configured
+`clientKey`) wraps these two calls. See [Modules](modules.md#bug-and-feature-intake).
+
 These two are the **public** intake, and they differ from the other six
 operations in three ways worth knowing before you call them:
 

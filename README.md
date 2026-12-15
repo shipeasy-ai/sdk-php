@@ -65,6 +65,7 @@ Constructing `new Client($user)` before `configure()` throws.
 | [Overview](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/overview.md) | The `configure()` + `new Client($user)` model. |
 | [Installation](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/installation.md) | Install, frameworks (Laravel / Symfony / WordPress), `configure()` wiring. |
 | [Configuration](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/configuration.md) | Keys, `attributes`, fetch-once-per-request, every option. |
+| [Modules](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/modules.md) | Load only what you use: the `modules` option, per-module classes, defaults. |
 | [Feature flags](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/flags.md) | `getFlag`, `getFlagDetail`, defaults. |
 | [Dynamic configs](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/configs.md) | `getConfig`, typed decode, defaults. |
 | [Kill switches](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/killswitches.md) | `getKillswitch`, named switches. |

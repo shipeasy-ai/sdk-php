@@ -57,6 +57,11 @@ const VERSION = Engine::VERSION;
  *        strings blob is reused by {@see t()} and friends; `renderKeysOnly`
  *        (default: on when SHIPEASY_ENV/APP_ENV/ENV is "test" or "testing")
  *        makes {@see t()} return the key verbatim.
+ *        `modules` is the list of modules to start — module classes such as
+ *        `Shipeasy\Flags\FlagsModule::class` (or names: 'flags'). Leave it out
+ *        and every module starts. Only listed modules fetch and answer; a call
+ *        into an unlisted one warns once and returns its default
+ *        ({@see Modules}).
  */
 function configure(string $apiKey, ?callable $attributes = null, array $opts = []): Engine
 {
@@ -106,7 +111,8 @@ function _requireGlobal(string $fn): Engine
  * Force `getFlag($name)` -> $value on the spot, for the current configuration —
  * a quick in-test override layered on top of whatever configureForTesting /
  * configureForOffline (or configure) set up. Wins over the blob until
- * {@see clearOverrides()}.
+ * {@see clearOverrides()}. Throws when the flags module is not configured (an
+ * ignored override would hide a broken test).
  */
 function overrideFlag(string $name, bool $value): void
 {
@@ -337,28 +343,27 @@ function set_default_client(Engine $engine): void
 
 /**
  * Report a caught throwable (or thrown non-throwable) via the default engine.
- * Before any engine exists this logs a warning and returns a no-op chain — it
- * NEVER throws.
+ * Before any engine exists — or when the errors module is not configured — this
+ * logs a warning and returns an inert chain ({@see NullSeeChain}). It NEVER
+ * throws.
  */
-function see(mixed $problem): SeeChain
+function see(mixed $problem): SeeChainInterface
 {
     $engine = Engine::getDefault();
     if ($engine === null) {
         Logger::warn('see() called before an engine was created — error dropped');
-        return new SeeChain($problem, static function (): void {
-        });
+        return new NullSeeChain();
     }
     return $engine->see($problem);
 }
 
 /** Report a non-exception problem via the default engine. */
-function seeViolation(string $name): SeeChain
+function seeViolation(string $name): SeeChainInterface
 {
     $engine = Engine::getDefault();
     if ($engine === null) {
         Logger::warn('seeViolation() called before an engine was created — error dropped');
-        return new SeeChain(new Violation($name), static function (): void {
-        });
+        return new NullSeeChain();
     }
     return $engine->seeViolation($name);
 }
@@ -369,7 +374,8 @@ function seeViolation(string $name): SeeChain
  */
 function controlFlowException(\Throwable $err): ControlFlowChain
 {
-    return new ControlFlowChain($err);
+    $engine = Engine::getDefault();
+    return $engine === null ? new ControlFlowChain($err) : $engine->controlFlowException($err);
 }
 
 /**
@@ -410,4 +416,54 @@ function addExtras(array $extras): void
 function clearExtras(): void
 {
     SeeContext::clear();
+}
+
+/**
+ * File a bug onto the project's ops queue through the public intake (CLIENT
+ * key — the `clientKey` configure() option, scope `tickets:public_create`).
+ * Needs the bug_reports module and `guzzlehttp/guzzle`.
+ *
+ * ```php
+ * Shipeasy\createBug([
+ *     'title' => 'Checkout 500s on Safari',        // required
+ *     'steps_to_reproduce' => 'Open the cart, tap the price row',
+ *     'priority' => 'high',
+ *     'tags' => ['ios', 'checkout'],
+ * ]);
+ * ```
+ *
+ * Returns the created ticket (CreatePublicTicketResponse), or null — after one
+ * warning — when the bug_reports module is not configured. Throws on a
+ * transport or validation failure, like the Admin client it wraps.
+ *
+ * @param array<string, mixed> $fields CreatePublicBugRequest fields.
+ */
+function createBug(array $fields, ?string $clientKey = null): mixed
+{
+    /** @var BugReports\BugReportsModule|null $m */
+    $m = _bugReports('createBug');
+    return $m?->createBug($fields, $clientKey);
+}
+
+/**
+ * File a feature request (`title` required, `use_case`, `priority`, …) — same
+ * key, module and return contract as {@see createBug()}.
+ *
+ * @param array<string, mixed> $fields CreatePublicFeatureRequestRequest fields.
+ */
+function createFeatureRequest(array $fields, ?string $clientKey = null): mixed
+{
+    /** @var BugReports\BugReportsModule|null $m */
+    $m = _bugReports('createFeatureRequest');
+    return $m?->createFeatureRequest($fields, $clientKey);
+}
+
+/** @internal The configured bug_reports module, or null after one warning. */
+function _bugReports(string $fn): ?object
+{
+    $m = _requireGlobal($fn)->module(Modules::BUG_REPORTS);
+    if ($m === null) {
+        Modules::warnMissing(Modules::BUG_REPORTS, $fn);
+    }
+    return $m;
 }

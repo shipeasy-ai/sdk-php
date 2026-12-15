@@ -61,9 +61,23 @@ configure(
         'privateAttributes' => ['email'],                    // attrs stripped from event payloads
         'stickyStore'       => null,                         // Shipeasy\StickyBucketStore for durable bucketing
         'logLevel'          => 'warn',                       // SDK diagnostics: silent|error|warn|info|debug
+        'modules'           => null,                         // modules to start; null = all (see Modules)
     ],
 );
 ```
+
+**Load only what you use.** The SDK is a core plus six modules (flags,
+experiments, events, errors, i18n, bug reports). Leave `modules` out and every
+module starts; list module classes to fetch and load only those:
+
+```php
+configure($_ENV['SHIPEASY_SERVER_KEY'], null, ['modules' => [
+    \Shipeasy\Flags\FlagsModule::class,
+    \Shipeasy\Errors\ErrorsModule::class,
+]]);
+```
+
+See [Modules](modules.md).
 
 After `configure()`, bind a user per request — no key, no per-call user argument:
 
@@ -95,6 +109,7 @@ $enabled = $client->getFlag('new_checkout');
 | `privateAttributes` | `[]` | Attribute names stripped from outbound event payloads (`privateAttributes`). See [Advanced](advanced.md). |
 | `stickyStore` | `null` | A `Shipeasy\StickyBucketStore` for durable experiment bucketing. See [Advanced](advanced.md). |
 | `logLevel` | `'warn'` | SDK diagnostic verbosity: `'silent'`, `'error'`, `'warn'`, `'info'`, `'debug'`. Runtime reads are fail-safe (never throw) and log at this level. See [Configuration](configuration.md). |
+| `modules` | `null` (all) | The modules to start — module classes (`\Shipeasy\Flags\FlagsModule::class`) or names (`'flags'`). Only listed modules fetch and answer. See [Modules](modules.md). |
 
 The **public client key** (a separate value) is *not* passed to `configure()`.
 It is only used for the i18n loader `<script>` tag — see [i18n](i18n.md).
