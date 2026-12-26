@@ -184,6 +184,11 @@ class ErrorCode
     public const SPEND_LIMIT = 'SPEND_LIMIT';
 
     /**
+     * The project has no social publisher connected, or the connected key is no longer accepted — a person connects Zernio under Settings → Trails.
+     */
+    public const PUBLISHER_NOT_CONNECTED = 'PUBLISHER_NOT_CONNECTED';
+
+    /**
      * Gets allowable values of the enum
      * @return string[]
      */
@@ -217,7 +222,8 @@ class ErrorCode
             self::AGENT_NOT_CONNECTED,
             self::GENERATOR_NOT_CONNECTED,
             self::GENERATOR_BALANCE,
-            self::SPEND_LIMIT
+            self::SPEND_LIMIT,
+            self::PUBLISHER_NOT_CONNECTED
         ];
     }
 }
