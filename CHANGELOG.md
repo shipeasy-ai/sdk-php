@@ -52,6 +52,11 @@ Shipeasy\configure($key, null, ['modules' => [
   `postNonBlocking` / `fetchI18nStrings` test seams stay, and `httpGet` is now
   protected too.
 
+### Admin client: three new error codes
+
+- **Admin client:** `ErrorCode` gains `GENERATOR_NOT_CONNECTED`, `GENERATOR_BALANCE`
+  and `SPEND_LIMIT`, resynced from the admin API spec.
+
 ## 0.30.0 — 2026-12-13
 
 ### ICU messages in `t()`: select, selectordinal, number and date

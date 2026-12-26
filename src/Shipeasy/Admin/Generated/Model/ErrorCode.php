@@ -169,6 +169,21 @@ class ErrorCode
     public const AGENT_NOT_CONNECTED = 'AGENT_NOT_CONNECTED';
 
     /**
+     * The project has no media generator connected, or the connected key is no longer accepted — a person connects Higgsfield under Settings → Trails.
+     */
+    public const GENERATOR_NOT_CONNECTED = 'GENERATOR_NOT_CONNECTED';
+
+    /**
+     * The project&#39;s balance at the media generator is too low for the request — a person adds funds there.
+     */
+    public const GENERATOR_BALANCE = 'GENERATOR_BALANCE';
+
+    /**
+     * The request would cost more than the project allows — past its limit for one generation, or past what is left of its limit for the day (resets 00:00 UTC). A person changes either under Settings → Trails.
+     */
+    public const SPEND_LIMIT = 'SPEND_LIMIT';
+
+    /**
      * Gets allowable values of the enum
      * @return string[]
      */
@@ -199,7 +214,10 @@ class ErrorCode
             self::EXPERIMENT_IMMUTABLE_FIELD,
             self::METRIC_NOT_FOUND,
             self::METRIC_UNKNOWN_ID,
-            self::AGENT_NOT_CONNECTED
+            self::AGENT_NOT_CONNECTED,
+            self::GENERATOR_NOT_CONNECTED,
+            self::GENERATOR_BALANCE,
+            self::SPEND_LIMIT
         ];
     }
 }
