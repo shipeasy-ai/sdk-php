@@ -117,6 +117,23 @@ $admin->ops()->createPublicBug(new CreatePublicBugRequest([
 ]));
 ```
 
+### Say which customer it is for
+
+When a report may only make sense for one of your users or accounts, name them with
+`scope`: the SDK user attribute that identifies them (`attr`, default `user_id`), its
+`value` as a string, and a `label` to show. The ticket shows who it was filed for, and
+triage can offer to build the change for them alone, behind a feature flag Shipeasy
+creates and limits to that scope. Every change limited to the same scope shares one flag.
+
+```php
+use Shipeasy\Admin\Generated\Model\PublicTicketScope;
+
+$admin->ops()->createPublicFeatureRequest(new CreatePublicFeatureRequestRequest([
+    'title' => 'PO number on invoices',
+    'scope' => new PublicTicketScope(['attr' => 'org_id', 'value' => $org->id, 'label' => $org->name]),
+]));
+```
+
 ## List the ops queue
 
 ``listOpsItems`` reads the project's tickets (bugs, feature requests, errors, alerts) in

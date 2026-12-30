@@ -35,7 +35,7 @@ use \Shipeasy\Admin\Generated\ObjectSerializer;
  * CreatePublicFeatureRequestRequest Class Doc Comment
  *
  * @category Class
- * @description Body for &#x60;POST /ops/feature-request&#x60;. The same feature-request fields as &#x60;CreateFeatureRequestRequest&#x60;, minus the &#x60;type&#x60; discriminator — the path already says what is being filed, plus the public intake&#39;s own &#x60;dedupKey&#x60;.
+ * @description Body for &#x60;POST /ops/feature-request&#x60;. The same feature-request fields as &#x60;CreateFeatureRequestRequest&#x60;, minus the &#x60;type&#x60; discriminator — the path already says what is being filed, plus the public intake&#39;s own &#x60;user&#x60;, &#x60;scope&#x60; and &#x60;dedupKey&#x60;.
  * @package  Shipeasy\Admin\Generated
  * @author   OpenAPI Generator team
  * @link     https://openapi-generator.tech
@@ -71,6 +71,7 @@ class CreatePublicFeatureRequestRequest implements ModelInterface, ArrayAccess, 
         'user_agent' => 'string',
         'context' => 'array<string,mixed>',
         'user' => 'array<string,mixed>',
+        'scope' => '\Shipeasy\Admin\Generated\Model\PublicTicketScope',
         'dedup_key' => 'string',
         'notify' => '\Shipeasy\Admin\Generated\Model\NotificationTarget'
     ];
@@ -96,6 +97,7 @@ class CreatePublicFeatureRequestRequest implements ModelInterface, ArrayAccess, 
         'user_agent' => null,
         'context' => null,
         'user' => null,
+        'scope' => null,
         'dedup_key' => null,
         'notify' => null
     ];
@@ -119,6 +121,7 @@ class CreatePublicFeatureRequestRequest implements ModelInterface, ArrayAccess, 
         'user_agent' => true,
         'context' => true,
         'user' => true,
+        'scope' => true,
         'dedup_key' => false,
         'notify' => true
     ];
@@ -222,6 +225,7 @@ class CreatePublicFeatureRequestRequest implements ModelInterface, ArrayAccess, 
         'user_agent' => 'userAgent',
         'context' => 'context',
         'user' => 'user',
+        'scope' => 'scope',
         'dedup_key' => 'dedupKey',
         'notify' => 'notify'
     ];
@@ -245,6 +249,7 @@ class CreatePublicFeatureRequestRequest implements ModelInterface, ArrayAccess, 
         'user_agent' => 'setUserAgent',
         'context' => 'setContext',
         'user' => 'setUser',
+        'scope' => 'setScope',
         'dedup_key' => 'setDedupKey',
         'notify' => 'setNotify'
     ];
@@ -268,6 +273,7 @@ class CreatePublicFeatureRequestRequest implements ModelInterface, ArrayAccess, 
         'user_agent' => 'getUserAgent',
         'context' => 'getContext',
         'user' => 'getUser',
+        'scope' => 'getScope',
         'dedup_key' => 'getDedupKey',
         'notify' => 'getNotify'
     ];
@@ -342,6 +348,7 @@ class CreatePublicFeatureRequestRequest implements ModelInterface, ArrayAccess, 
         $this->setIfExists('user_agent', $data ?? [], null);
         $this->setIfExists('context', $data ?? [], null);
         $this->setIfExists('user', $data ?? [], null);
+        $this->setIfExists('scope', $data ?? [], null);
         $this->setIfExists('dedup_key', $data ?? [], null);
         $this->setIfExists('notify', $data ?? [], null);
     }
@@ -853,6 +860,40 @@ class CreatePublicFeatureRequestRequest implements ModelInterface, ArrayAccess, 
             throw new \InvalidArgumentException('invalid value for $user when calling CreatePublicFeatureRequestRequest., number of items must be less than or equal to 50.');
         }
         $this->container['user'] = $user;
+
+        return $this;
+    }
+
+    /**
+     * Gets scope
+     *
+     * @return \Shipeasy\Admin\Generated\Model\PublicTicketScope|null
+     */
+    public function getScope()
+    {
+        return $this->container['scope'];
+    }
+
+    /**
+     * Sets scope
+     *
+     * @param \Shipeasy\Admin\Generated\Model\PublicTicketScope|null $scope The one user or account of yours this request is for, e.g. `{ \"attr\": \"org_id\", \"value\": \"acme\", \"label\": \"Acme Inc\" }`. Shown on the ticket. If the change turns out to be specific to them, triage offers to build it for that scope only, behind a flag limited to it. Reports without a `dedupKey` dedupe per scope, so two customers asking for the same thing file two tickets. A `dedupKey` repeat never changes the ticket's scope; one that arrives from another scope is noted in the \"re-triggered\" comment. Omit it (or send `null`) when the feature is for everyone.
+     *
+     * @return self
+     */
+    public function setScope($scope)
+    {
+        if (is_null($scope)) {
+            array_push($this->openAPINullablesSetToNull, 'scope');
+        } else {
+            $nullablesSetToNull = $this->getOpenAPINullablesSetToNull();
+            $index = array_search('scope', $nullablesSetToNull);
+            if ($index !== FALSE) {
+                unset($nullablesSetToNull[$index]);
+                $this->setOpenAPINullablesSetToNull($nullablesSetToNull);
+            }
+        }
+        $this->container['scope'] = $scope;
 
         return $this;
     }
