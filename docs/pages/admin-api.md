@@ -59,7 +59,7 @@ the other kind in the request. Both accept just a `title`.
 
 For intake alone you do not need this client: the SDK's bug_reports module
 (`Shipeasy\createBug()` / `createFeatureRequest()`, with the configured
-`clientKey`) wraps these two calls. See [Modules](modules.md#bug-and-feature-intake).
+`clientKey`) wraps these two calls. See [Bug and feature reports](bug-reports.md).
 
 These two are the **public** intake, and they differ from the other six
 operations in three ways worth knowing before you call them:

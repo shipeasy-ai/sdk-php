@@ -22,7 +22,7 @@ $DOCS = $ROOT . '/docs';
 
 $pageOrder = [
     'overview', 'installation', 'configuration', 'modules', 'flags', 'configs',
-    'killswitches', 'experiments', 'i18n', 'error-reporting', 'testing',
+    'killswitches', 'experiments', 'i18n', 'error-reporting', 'bug-reports', 'testing',
     'openfeature', 'advanced', 'admin-api',
 ];
 $pageTitle = [
@@ -30,6 +30,7 @@ $pageTitle = [
     'modules' => 'Modules',
     'flags' => 'Feature flags', 'configs' => 'Dynamic configs', 'killswitches' => 'Kill switches',
     'experiments' => 'Experiments', 'i18n' => 'Internationalization', 'error-reporting' => 'Error reporting',
+    'bug-reports' => 'Bug and feature reports',
     'testing' => 'Testing', 'openfeature' => 'OpenFeature', 'advanced' => 'Advanced',
     'admin-api' => 'Admin API client',
 ];
@@ -44,6 +45,7 @@ $pageBlurb = [
     'experiments' => '`universe()->assign()`, `track`.',
     'i18n' => 'Server-side `t()` + plurals, locale formatters, inlined strings + loader tags.',
     'error-reporting' => '`see()` structured error reporting.',
+    'bug-reports' => 'File tickets from your app, and `scope` one to a single customer.',
     'testing' => '`configureForTesting` / `configureForOffline`, overrides.',
     'openfeature' => '`ShipeasyProvider` (OpenFeature provider).',
     'advanced' => 'Anon-id middleware, private attributes, sticky bucketing, SSR.',

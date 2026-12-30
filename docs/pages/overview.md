@@ -76,6 +76,7 @@ and fetch only what you use; leave it out and everything starts. See
 - [Experiments](experiments.md) — `universe()->assign()` + `track`.
 - [i18n](i18n.md) — server-side `t()`, locale formatters, inlined strings + loader tag.
 - [Error reporting](error-reporting.md) — `see()` / `controlFlowException()`.
+- [Bug and feature reports](bug-reports.md) — `createBug()` / `createFeatureRequest()`, `scope` for one customer.
 - [Testing](testing.md) — `configureForTesting()` / `configureForOffline()` + overrides.
 - [OpenFeature](openfeature.md) — `ShipeasyProvider`.
 - [Advanced](advanced.md) — manual exposure, private attributes, sticky bucketing, anonymous-id bucketing, snapshots.

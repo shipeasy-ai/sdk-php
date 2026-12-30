@@ -72,6 +72,7 @@ Constructing `new Client($user)` before `configure()` throws.
 | [Experiments](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/experiments.md) | `universe()->assign()`, `track`. |
 | [Internationalization](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/i18n.md) | Server-side `t()` + plurals, locale formatters, inlined strings + loader tags. |
 | [Error reporting](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/error-reporting.md) | `see()` structured error reporting. |
+| [Bug and feature reports](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/bug-reports.md) | File tickets from your app, and `scope` one to a single customer. |
 | [Testing](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/testing.md) | `configureForTesting` / `configureForOffline`, overrides. |
 | [OpenFeature](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/openfeature.md) | `ShipeasyProvider` (OpenFeature provider). |
 | [Advanced](https://github.com/shipeasy-ai/sdk-php/blob/main/docs/pages/advanced.md) | Anon-id middleware, private attributes, sticky bucketing, SSR. |

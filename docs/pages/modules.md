@@ -129,40 +129,9 @@ provider passes it to `configure()`:
 
 ## Bug and feature intake
 
-`BugReportsModule` files onto your project's ops queue with the **client** key
-(the `clientKey` option, scope `tickets:public_create`). It is a thin door to the
-public intake in the [Admin API client](admin-api.md):
-
-```php
-// composer require guzzlehttp/guzzle
-configure($_ENV['SHIPEASY_SERVER_KEY'], null, [
-    'clientKey' => $_ENV['SHIPEASY_CLIENT_KEY'],
-    'modules'   => [\Shipeasy\BugReports\BugReportsModule::class],
-]);
-
-Shipeasy\createBug([
-    'title'              => 'Checkout 500s on Safari',   // required
-    'steps_to_reproduce' => 'Open the cart, tap the price row',
-    'priority'           => 'high',                      // optional
-    'tags'               => ['ios', 'checkout'],         // optional — matched to existing tags
-    'user'               => ['user_id' => 'u_1'],         // optional
-]);
-Shipeasy\createFeatureRequest(['title' => 'Dark mode', 'use_case' => 'Reading at night']);
-```
-
-When a report is for one of your customers only, name them with `scope`. Triage can
-then limit the change to them, behind a feature flag Shipeasy creates:
-
-```php
-Shipeasy\createFeatureRequest([
-    'title' => 'PO number on invoices',
-    'scope' => ['attr' => 'org_id', 'value' => $org->id, 'label' => $org->name],
-]);
-```
-
-Both return the created ticket (`id`, `number`) and throw on a transport or
-validation failure, like the Admin client. Pass a second argument to use another
-client key for one call.
+`createBug` and `createFeatureRequest` file onto your project's
+ops queue with the **client** key. Setup, every field, and filing for one
+customer with `scope` are in [Bug and feature reports](bug-reports.md).
 
 ## Tests
 

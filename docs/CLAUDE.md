@@ -40,7 +40,7 @@ docs/
 - `pages` — map of page key → path. The **keys are a fixed vocabulary shared
   across all SDKs**: `overview, installation, configuration, modules, flags,
   configs, killswitches, experiments, i18n, error-reporting, testing,
-  openfeature, advanced`. Don't rename keys.
+  openfeature, advanced` (plus `admin-api` and `bug-reports`). Don't rename keys.
 - `snippets` — nested `{ group: { leaf: path } }`. Groups: `release`, `metrics`
   (track), `i18n`, `ops` (see). Adding a snippet = add the file **and** its
   manifest entry.
