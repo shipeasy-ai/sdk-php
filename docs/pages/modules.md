@@ -150,6 +150,16 @@ Shipeasy\createBug([
 Shipeasy\createFeatureRequest(['title' => 'Dark mode', 'use_case' => 'Reading at night']);
 ```
 
+When a report is for one of your customers only, name them with `scope`. Triage can
+then limit the change to them, behind a feature flag Shipeasy creates:
+
+```php
+Shipeasy\createFeatureRequest([
+    'title' => 'PO number on invoices',
+    'scope' => ['attr' => 'org_id', 'value' => $org->id, 'label' => $org->name],
+]);
+```
+
 Both return the created ticket (`id`, `number`) and throw on a transport or
 validation failure, like the Admin client. Pass a second argument to use another
 client key for one call.

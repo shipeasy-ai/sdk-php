@@ -346,7 +346,7 @@ final class ModulesTest extends TestCase
 
         $bug = \Shipeasy\createBug(['title' => 'Checkout 500s', 'priority' => 'high', 'tags' => ['ios']]);
         $this->assertSame(7, $bug->getNumber());
-        $feature = \Shipeasy\createFeatureRequest(['title' => 'Dark mode', 'use_case' => 'night']);
+        $feature = \Shipeasy\createFeatureRequest(['title' => 'Dark mode', 'use_case' => 'night', 'scope' => ['attr' => 'org_id', 'value' => 'acme']]);
         $this->assertSame('t_2', $feature->getId());
 
         $req = StubBugReportsModule::$history[0]['request'];
@@ -355,6 +355,8 @@ final class ModulesTest extends TestCase
         $body = json_decode((string) $req->getBody(), true);
         $this->assertSame('Checkout 500s', $body['title']);
         $this->assertSame(['ios'], $body['tags']);
+        $body = json_decode((string) StubBugReportsModule::$history[1]['request']->getBody(), true);
+        $this->assertSame(['attr' => 'org_id', 'value' => 'acme'], $body['scope']);
     }
 }
 
